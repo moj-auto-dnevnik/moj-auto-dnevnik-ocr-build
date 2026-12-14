@@ -1,0 +1,13 @@
+# Skripte i spiskovi kontrolnih zbirova uvek sa LF krajem reda (Windows ih ne sme menjati); binarni fajlovi netaknuti.
+*.sh text eol=lf
+*.yml text eol=lf
+*.c text eol=lf
+*.py text eol=lf
+*.txt text eol=lf
+*.json text eol=lf
+SHA256SUMS text eol=lf
+*.bin binary
+*.ort binary
+*.onnx binary
+*.zip binary
+*.png binary
