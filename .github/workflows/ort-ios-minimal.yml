@@ -1,0 +1,110 @@
+# Probna izgradnja smanjene ONNX Runtime biblioteke za iOS 15.0 (samo biblioteka, ne aplikacija).
+# Ručno pokretanje. Bez tajni, bez potpisivanja, bez otpremanja u prodavnicu. Ne sadrži kod aplikacije.
+# Rezultat: artefakt "onnxruntime-ios15-minimal" (okvir + merenja + SHA-256).
+name: ort-ios-minimal
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ORT_TAG: v1.32.0
+  ORT_COMMIT: fab30a46491a40f5e4c968b80e8a59acbbb91b53
+  IOS_TARGET: "15.0"
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 150
+    steps:
+      # actions/checkout v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Izvor ONNX Runtime (zakljucan commit)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$ORT_TAG" https://github.com/microsoft/onnxruntime.git ort
+          test "$(git -C ort rev-parse HEAD)" = "$ORT_COMMIT"
+
+      # actions/setup-python v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+
+      - name: Alati
+        run: |
+          set -euo pipefail
+          python -m pip install "cmake==3.31.6" flatbuffers numpy
+          xcodebuild -version
+          cmake --version
+
+      - name: Izgradnja (staticki okvir, uredjaj arm64 + simulator, iOS 15.0)
+        run: |
+          set -euo pipefail
+          python ort/tools/ci_build/github/apple/build_apple_framework.py \
+            --config MinSizeRel \
+            --build_dir "$PWD/out" \
+            --include_ops_by_config "$PWD/required_operators_and_types.config" \
+            "$PWD/ios-minimal-build-settings.json"
+
+      - name: Merenja i provere
+        run: |
+          set -euo pipefail
+          FW="$(find out -type d -name 'onnxruntime.xcframework' | head -1)"
+          test -n "$FW"
+          mkdir -p result
+          cp -R "$FW" result/
+          {
+            echo "ONNX Runtime $ORT_TAG ($ORT_COMMIT), cilj iOS $IOS_TARGET"
+            xcodebuild -version
+            echo
+            echo "== Velicine"
+            du -sh result/onnxruntime.xcframework result/onnxruntime.xcframework/*
+            find result/onnxruntime.xcframework -type f -name onnxruntime -exec ls -l {} \;
+            echo
+            echo "== Arhitekture"
+            find result/onnxruntime.xcframework -type f -name onnxruntime -exec lipo -info {} \;
+            echo
+            echo "== Podesavanja izgradnje"
+            grep -h -E "onnxruntime_USE_TELEMETRY:|CMAKE_OSX_DEPLOYMENT_TARGET:" $(find out -name CMakeCache.txt) | sort | uniq -c
+          } | tee result/merenja.txt
+
+          DEVICE_LIB="$(find result/onnxruntime.xcframework -path '*ios-arm64/*' -type f -name onnxruntime | head -1)"
+          test -n "$DEVICE_LIB"
+
+          echo "== Najniza verzija sistema u biblioteci za uredjaj" | tee -a result/merenja.txt
+          otool -l "$DEVICE_LIB" | grep -E "^ +minos|^ +version " | sort | uniq -c | tee -a result/merenja.txt
+          if otool -l "$DEVICE_LIB" | grep -E "^ +minos" | grep -v -E "minos $IOS_TARGET$" ; then
+            echo "GRESKA: biblioteka trazi drugaciju najnizu verziju sistema od $IOS_TARGET"; exit 1
+          fi
+
+          echo "== Telemetrija mora biti iskljucena" | tee -a result/merenja.txt
+          if grep -h "onnxruntime_USE_TELEMETRY:BOOL=ON" $(find out -name CMakeCache.txt); then
+            echo "GRESKA: telemetrija je ukljucena"; exit 1
+          fi
+
+          echo "== Mrezne funkcije (mora biti prazno)" | tee -a result/merenja.txt
+          nm -u "$DEVICE_LIB" 2>/dev/null | awk '{print $NF}' | sort -u > result/uvezene-funkcije.txt
+          if grep -E "^_(socket|connect|getaddrinfo|gethostbyname|send|sendto|recv|recvfrom|curl_.*|SSL_.*|CFHTTP.*|CFURL.*|nw_.*)$|NSURLSession|NSURLConnection" result/uvezene-funkcije.txt | tee -a result/merenja.txt | grep -q . ; then
+            echo "GRESKA: biblioteka uvozi mrezne funkcije"; exit 1
+          fi
+
+          echo "== Adrese i telemetrija u tekstu biblioteke" | tee -a result/merenja.txt
+          strings "$DEVICE_LIB" | grep -iE "https?://|telemetry|1ds" | sort -u | tee -a result/merenja.txt || true
+
+          (cd result && zip -q -r -y onnxruntime-ios15-minimal.zip onnxruntime.xcframework)
+          (cd result && shasum -a 256 onnxruntime-ios15-minimal.zip > onnxruntime-ios15-minimal.zip.sha256)
+          (cd result && find onnxruntime.xcframework -type f -exec shasum -a 256 {} \; | sort -k2 > sha256-fajlovi.txt)
+          cat result/onnxruntime-ios15-minimal.zip.sha256
+          rm -rf result/onnxruntime.xcframework
+
+      # actions/upload-artifact v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: onnxruntime-ios15-minimal
+          path: result/
+          retention-days: 14
+          if-no-files-found: warn
