@@ -1,0 +1,20 @@
+0	latin	SHELL WESTFIELD SERVICE STATION
+1	latin	221 Station Road, Leeds LS1 4DY
+2	latin	VAT No: GB 235 7632 55
+3	latin	Receipt No:
+3	latin	00872-551
+4	latin	Date:
+4	latin	18/03/2026 12:40
+5	latin	Pump:
+5	latin	4
+6	latin	Unleaded FuelSave
+7	latin	33.91 L X 1.439 GBP/L
+7	latin	48.80
+8	latin	TOTAL GBP:
+8	latin	48.80
+9	latin	Visa Debit:
+9	latin	48.80
+10	latin	VAT 20.00% Net 40.67
+10	latin	8.13
+11	latin	Thank you for your custom
+12	latin	Please retain for your records

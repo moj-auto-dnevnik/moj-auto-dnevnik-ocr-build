@@ -1,0 +1,12 @@
+0	mixed	Касир: Nenad .
+1	mixed	НИС Petrol Šabac
+2	latin	Shell Beorpan Žarkovo
+3	mixed	Укупно EUR 61,50
+4	mixed	OMV Ниш Čair 12
+5	mixed	Плаћено: Visa Đorđe
+6	latin	Račun 6poj 4471
+7	mixed	Čačak Чачак Šid Шид
+8	mixed	Вкупно MKD 3.780,00
+9	mixed	Датум: 14.12.2026 Petrol
+10	mixed	EVRO DIZEL Количина 45,32 L
+11	mixed	Skpaj Укупно Вкупно Total

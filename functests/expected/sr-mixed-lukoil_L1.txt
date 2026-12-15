@@ -1,0 +1,30 @@
+0	latin	LUKOIL SRBIJA AD
+1	cyrillic	БС Крагујевац 3
+2	mixed	Крала Петра I 21, Крагујевац
+3	cyrillic	ПИБ: 100002057
+4	latin	========
+4	cyrillic	ФИСКАЛНИ РАЧУН
+4	latin	========
+5	cyrillic	Касир:
+5	latin	Nenad ć.
+6	latin	-
+6	cyrillic	ПРОМЕТ ПРОДАЈА
+6	latin	------
+7	cyrillic	Артикли
+8	mixed	ECTO DIESEL /L (Б)
+9	latin	60,00 L x 203,00 RSD/L
+9	latin	12.180,00
+10	cyrillic	Укупан
+10	cyrillic	ИЗНОС:
+10	latin	12.180,00
+11	latin	Platna kartica:
+11	latin	12.180,00
+12	cyrillic	б
+12	cyrillic	0-ПДВ
+12	latin	20,00%
+12	latin	2.030,00
+13	cyrillic	ПФР
+13	cyrillic	време:
+13	latin	30.11.2026. 21:09:37
+14	mixed	ПФР 6poj рачуна: QW12ER34-QW12ER34-7710
+15	cyrillic	=== КРАЈ ФИСКАЛНОГ РАЧУНА ===

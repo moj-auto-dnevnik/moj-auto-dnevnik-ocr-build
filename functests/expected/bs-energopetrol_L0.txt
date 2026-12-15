@@ -1,0 +1,23 @@
+0	latin	ENERGOPETROL d.d. SARAJEVO
+1	latin	BP Tuzla 2
+2	latin	Mitra Trifunovića Uče 9, Tuzla
+3	latin	ID broj: 4200322570008
+4	latin	FISKALNI RAČUN
+5	latin	BF:
+5	latin	118834
+6	latin	Datum:
+6	latin	17.07.2026. 08:21
+7	latin	Kasir:
+7	latin	Emina Š.
+8	latin	EURODIZEL BAS EN590
+9	latin	47,80 L X 2,46 KM/L
+9	latin	117,59
+10	latin	UKUPNO:
+10	latin	117,59
+11	latin	Gotovina:
+11	latin	120,00
+12	latin	Povrat:
+12	latin	2,41
+13	latin	PDV 17,00%
+13	latin	17,09
+14	latin	Hvala na posjeti. Sretan put!

@@ -1,0 +1,22 @@
+0	latin	INA - INDUSTRIJA NAFTE d.d.
+1	latin	Maloprodajno mjesto Šibenik
+2	latin	Ulica Stjepana Radića 14, Šibenik
+3	latin	OIB: 27759560625
+4	latin	Račun br:
+4	latin	4471/BP12/3
+5	latin	Datum:
+5	latin	05.08.2026 11:47
+6	latin	Blagajnik:
+6	latin	Željka Č.
+7	latin	EURODIESEL CLASS PLUS
+8	latin	41,06 L x 1,459 EUR/L
+8	latin	59,91
+9	latin	UKUPNO EUR:
+9	latin	59,91
+10	latin	Kartica:
+10	latin	59,91
+11	latin	PDV 25% Osnovica 47,93
+11	latin	11,98
+12	latin	ZKI: 5f3a9cle77b2d04a8e6f1c2b3a4d5e6f
+13	latin	JIR: 9c8b7a6d-5e4f-3a2b-1c0d-9e8f7a6b5c4d
+14	latin	Hvala na povjerenju!

@@ -1,0 +1,12 @@
+0	latin	Čačak Šećer Žuća Đorđe
+1	latin	Čćšžđ ČćŠŽĐ
+2	latin	Müller Straße Größe
+3	latin	Äpfel öl Übung
+4	cyrillic	Ђорђе Ћуприја Ђубав Њива Џак
+5	cyrillic	ђћљњџЂђљњџ
+6	cyrillic	Ѓори Керка Свезда Јагода
+7	latin	ńksj řκsj
+8	latin	Špela Žiga Črt
+9	latin	Abcdefghijklm Nopqrstuvwxyz
+10	cyrillic	Абвгдежзиј клм Нопрстуфхцчш
+11	latin	0123456789 ,.:/-%

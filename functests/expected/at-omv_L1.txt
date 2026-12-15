@@ -1,0 +1,19 @@
+0	latin	OMV Tankstelle Graz Süd
+1	latin	Triester Straße 310, 8073 Graz
+2	latin	UID: ATU14189108
+3	latin	Rechnung Nr.:
+3	latin	2026-0098-4411
+4	latin	Datum:
+4	latin	02.04.2026 19:22
+5	latin	Zapfsäule:
+5	latin	3
+6	latin	OMV MaxxMotion Diesel
+7	latin	50,02 L x 1,574 EUR/L
+7	latin	78,73
+8	latin	SUMME EUR:
+8	latin	78,73
+9	latin	Bankomat:
+9	latin	78,73
+10	latin	USt 20% Netto 65,61
+10	latin	13,12
+11	latin	Danke für Ihren Einkauf!

@@ -1,0 +1,29 @@
+0	cyrillic	ОМВ СРБИЖА Д.О.О.
+1	cyrillic	Бензинска станица Чачак
+2	cyrillic	Кнеза Милоша 7, Чачак
+3	cyrillic	ПИБ: 100145236
+4	cyrillic	ФИСКАЛНИ РАЧУН
+4	latin	===
+5	cyrillic	Касир:
+5	cyrillic	Јелена Б.
+6	cyrillic	ПРОМЕТ ПРОДАЛА
+7	cyrillic	Артикли
+8	mixed	ЕВРО ДИЗЕЛ /L ()
+9	mixed	38,75 L × 201, 50 РСД/L
+9	latin	7.808,13
+10	cyrillic	Укупан износ:
+10	latin	7.808,13
+11	cyrillic	Готовина:
+11	latin	8.000,00
+12	cyrillic	Повраћај:
+12	latin	191,87
+13	latin	5
+13	cyrillic	0-ПДВ
+13	latin	20,00%
+13	latin	1.301,36
+14	cyrillic	ПФР
+14	cyrillic	време:
+14	latin	03.10.2026. 09:15:44
+15	cyrillic	ПФР
+15	mixed	6poj рачуна: XY98ZT76-XY98ZT76-1045
+16	cyrillic	=== КРАЈ ФИСКАЛНОГ РАЧУНА ===

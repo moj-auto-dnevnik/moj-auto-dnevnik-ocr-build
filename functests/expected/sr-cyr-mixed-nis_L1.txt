@@ -1,0 +1,42 @@
+0	cyrillic	НИС А.Д. НОВИ САД
+1	cyrillic	БС Београд
+1	latin	12
+2	cyrillic	Булевар
+2	cyrillic	ослобођења 45, Београд
+3	cyrillic	ПИБ: 104052135
+4	cyrillic	ФИСКАЛНИ РАЧУН
+4	latin	==
+5	cyrillic	Касир:
+5	cyrillic	Марко П.
+6	cyrillic	ЕСИР број:
+6	latin	418/2.0
+7	cyrillic	ПРОМЕТ ПРОДАЛА
+8	cyrillic	Артикли
+9	cyrillic	Назив
+9	cyrillic	Цена
+9	cyrillic	Кол.
+9	cyrillic	Укупно
+10	latin	EVRO DIZEL /L (5)
+11	latin	45,32 L x 198,00 RSD/L
+11	latin	8.973,36
+12	cyrillic	Укупан износ:
+12	latin	8.973,36
+13	cyrillic	Платна
+13	cyrillic	картица:
+13	latin	8.973,36
+14	cyrillic	Ознака
+14	cyrillic	Име
+14	cyrillic	Стопа
+14	cyrillic	Порез
+15	cyrillic	ђ
+15	cyrillic	0-ПДВ
+15	latin	20,00%
+15	latin	1.495,56
+16	cyrillic	ПФР
+16	cyrillic	време:
+16	latin	12.11.2026. 14:32:05
+17	cyrillic	ПФР број рачуна:
+17	latin	AB12CD34-AB12CD34-5521
+18	cyrillic	Бројач рачуна:
+18	latin	5301/5521n
+19	mixed	===== КРАJ ФИСКАЛНОГ РАЧУНА =====

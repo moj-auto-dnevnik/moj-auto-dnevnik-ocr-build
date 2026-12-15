@@ -13,3 +13,8 @@ SHA256SUMS text eol=lf
 *.onnx binary
 *.zip binary
 *.png binary
+*.h text eol=lf
+*.java text eol=lf
+SHA256SUMS-PROBA2 text eol=lf
+*.gz binary
+*.jpg binary

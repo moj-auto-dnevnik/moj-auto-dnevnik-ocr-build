@@ -1,0 +1,37 @@
+0	cyrillic	нис
+0	cyrillic	Петрол
+1	latin	NIS
+1	latin	Petrol
+2	latin	OMB
+2	cyrillic	Србиј а
+3	latin	OMV
+4	cyrillic	МОЛ
+4	cyrillic	Србиј а
+5	latin	MOL
+6	cyrillic	Макпетрол
+7	latin	Makpetrol
+8	latin	OKTA
+9	latin	OKTA
+10	cyrillic	Лукоил
+11	latin	LUKOIL
+12	latin	Petrol d.d.
+13	latin	INA d.d.
+14	latin	Shell
+15	latin	EKO Serbia
+16	latin	Gazprom
+17	latin	Knez
+17	latin	Petrol
+18	latin	Euro
+18	latin	Petrol
+19	latin	Hifa
+19	latin	Petrol
+20	latin	Energopetrol
+21	latin	Tifon
+22	latin	Crodux
+23	latin	Avanti
+24	latin	Aral
+25	latin	TotalEnergies
+26	latin	Dadi Oil
+27	latin	Detoil
+28	latin	Maxen
+29	latin	Logo

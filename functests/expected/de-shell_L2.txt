@@ -1,0 +1,21 @@
+0	latin	Shell Station Müller GmbH
+1	latin	Hauptstraße 112
+2	latin	80331 München
+3	latin	USt-IdNr.: DE129273398
+4	latin	Beleg-Nr.:
+4	latin	0047/118/00321
+5	latin	Datum:
+5	latin	14.05.2026 07:58
+6	latin	Säule:
+6	latin	6
+7	latin	Diesel FuelSave
+8	latin	43,27 Liter × 1,689 EUR/L
+8	latin	73.08
+9	latin	Gesamtbetrag EUR:
+9	latin	73,08
+10	latin	girocard:
+10	latin	73,08
+11	latin	MwSt 19,00% Netto 61,41
+11	latin	11,67
+12	latin	Vielen Dank für Ihren Besuch!
+13	latin	Gute Fahrt wünscht Ihr Shell Team

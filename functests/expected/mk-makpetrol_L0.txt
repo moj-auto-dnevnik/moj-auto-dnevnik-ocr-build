@@ -1,0 +1,23 @@
+0	cyrillic	МАКПЕТРОЛ АД СКОПЈЕ
+1	cyrillic	БС Битола 2
+2	cyrillic	ул. Столарска 66, Битола
+3	cyrillic	ЕДБ: 4030954100001
+4	cyrillic	ФИСКАЛНА СМЕТКА
+5	cyrillic	Број:
+5	latin	0004521
+6	cyrillic	Датум:
+6	latin	09.02.2026 10:12
+7	cyrillic	Оператор:
+7	mixed	Ѓοри ќ.
+8	cyrillic	ЕУРОДИЗЕЛ
+8	cyrillic	БС
+9	latin	40,15 L x 78,50
+9	mixed	ДЕН/L
+9	latin	3.152,00
+10	cyrillic	ВКУПНО :
+10	latin	3.152,00
+11	cyrillic	КАРТИЧКА:
+11	latin	3.152,00
+12	mixed	ДAB 18%
+12	latin	480,81
+13	cyrillic	Ви благодариме на довербата

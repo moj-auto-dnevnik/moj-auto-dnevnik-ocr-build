@@ -1,0 +1,12 @@
+build/
+results/
+rezultat/
+venv/
+official/
+out/
+ort/
+lib/
+libdl/
+lib-artefakt/
+android-ndk-*/
+*.tgz

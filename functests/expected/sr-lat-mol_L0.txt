@@ -1,0 +1,24 @@
+0	latin	MOL SERBIA D.O.O.
+1	latin	BS Niš Jug
+2	latin	Bulevar Nemanjića 88, Niš
+3	latin	PIB: 103987456
+4	latin	======== FISKALNI RAČUN
+4	latin	==
+5	latin	Kasir:
+5	latin	Miloš ž.
+6	latin	PROMET PRODAJA ------
+7	latin	Artikli
+8	latin	EVO DIZEL /L (D)
+9	latin	52,10 L x 199,90 RSD/L
+9	latin	10.414,79
+10	latin	Ukupan iznos:
+10	latin	10.414,79
+11	latin	Platna kartica:
+11	latin	10.414,79
+12	latin	D
+12	latin	O-PDV 20,00%
+12	latin	1.735,80
+13	latin	PFR vreme:
+13	latin	21.09.2026. 18:02:11
+14	latin	PFR broj raČuna: MN450P67-MN450P67-8891
+15	latin	=== KRAJ FISKALNOG RAČUNA ===

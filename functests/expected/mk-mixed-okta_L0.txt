@@ -1,0 +1,31 @@
+0	cyrillic	ОКТА АД
+0	cyrillic	Скопје
+1	cyrillic	Бензинска
+1	cyrillic	станица
+1	cyrillic	охрид
+2	cyrillic	бул. Туристичка 50,
+2	cyrillic	охрид
+3	cyrillic	ЕДБ: 4030981254488
+4	cyrillic	ФИСКАЛНА СМЕТКА
+5	cyrillic	Број:
+5	latin	0018873
+6	cyrillic	Датум :
+6	latin	26.01.2026 15:36
+7	cyrillic	оператор :
+7	cyrillic	љупчо Џ.
+8	latin	EVRODIZEL
+8	latin	EKTO
+9	latin	44,60
+9	latin	L X
+9	latin	79,00
+9	mixed	ДЕН/L
+9	latin	3.523,00
+10	cyrillic	ВКУПНО :
+10	latin	3.523,00
+11	cyrillic	во готово:
+11	latin	3.600,00
+12	mixed	KУСУP :
+12	latin	77,00
+13	cyrillic	ДДВ 18%
+13	latin	537,41
+14	cyrillic	среќен пат!

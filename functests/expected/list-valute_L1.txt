@@ -1,0 +1,44 @@
+0	latin	8.973,36 RSD
+1	latin	117,59
+1	latin	KM
+2	latin	117,59
+2	latin	BAM
+3	latin	61,50
+3	latin	EUR
+4	latin	3.780,
+4	latin	00
+4	latin	MKD
+5	latin	3.780
+5	latin	00
+5	cyrillic	ДЕН
+6	latin	48.80
+6	latin	GBP
+7	latin	73,08
+7	latin	CHF
+8	latin	52,40
+8	latin	USD
+9	latin	81,15
+9	latin	AUD
+10	latin	1.245,
+10	latin	00 CZK
+11	latin	18.450
+11	latin	HUF
+12	latin	212,30
+12	latin	PLN
+13	latin	305,75
+13	latin	RON
+14	latin	12.450
+14	latin	ALL
+15	latin	1.980,00 TRY
+16	latin	RSD
+16	latin	8.973,36
+17	latin	EUR
+17	latin	61,50
+18	cyrillic	МКД
+18	latin	3.780,00
+19	cyrillic	8.973,36 дин.
+20	latin	€
+20	latin	61,50
+21	latin	$
+21	latin	52.40
+22	latin	£ 48.80

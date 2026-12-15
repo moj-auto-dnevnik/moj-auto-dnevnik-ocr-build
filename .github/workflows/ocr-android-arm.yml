@@ -1,0 +1,314 @@
+# Objedinjena proba (izdvojeni OCR repozitorijum, nije aplikacija): ARM referentno poredjenje, Android biblioteka
+# za cetiri arhitekture, proba u emulatoru Android 7.0 (x86 i x86_64), zajednicko OCR jezgro na racunaru, u
+# emulatoru i u iOS simulatoru. Bez tajni, bez potpisivanja, bez otpremanja, bez mreze u probnim programima.
+# Pokrece se sama kada se grana android-ocr-proba posalje na GitHub; moze i rucno (Run workflow).
+# Rezultat: jedan artefakt "ocr-android-arm-rezultat" (zbirni pregled + svi izvestaji + biblioteke).
+name: ocr-android-arm
+
+on:
+  push:
+    branches: [android-ocr-proba]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ocr-android-arm-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ORT_TAG: v1.32.0
+  ORT_COMMIT: fab30a46491a40f5e4c968b80e8a59acbbb91b53
+  NDK_VERSION: r28c
+  NDK_URL: https://dl.google.com/android/repository/android-ndk-r28c-linux.zip
+  NDK_SHA256: dfb20d396df28ca02a8c708314b814a4d961dc9074f9a161932746f815aa552f
+  ORT_LINUX_X64_SHA256: bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503
+  ORT_LINUX_ARM64_SHA256: 81a46251dd90da4122f4b9ceb4433f836fbc79ee1eddffca7c09033af81a1939
+  # iOS biblioteka se NE gradi ponovo: uzima se iz pokretanja ort-ios-minimal #2 i proverava po SHA-256.
+  IOS_BUILD_RUN_ID: "49481986682"
+  IOS_LIB_ZIP_SHA256: bb39faa53a551f0f21ba0d622c52f806a2685df21cfc4c967f2214ce4d52ccc1
+
+jobs:
+  # 1) Zvanicna biblioteka na ARM i x86_64 procesoru: referentno poredjenje + zajednicko jezgro na racunaru
+  racunar:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: arm64
+            runner: ubuntu-24.04-arm
+            tgz: aarch64
+          - name: x86_64
+            runner: ubuntu-24.04
+            tgz: x64
+    name: racunar-${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      # actions/checkout v7.0.1 (Node.js 24)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: SHA-256 svih fajlova probe
+        run: bash scripts/verify2.sh results
+
+      - name: Zvanicni paketi (zakljucani po SHA-256)
+        run: |
+          set -euo pipefail
+          python3 --version
+          python3 -m venv venv
+          venv/bin/pip install --no-deps --only-binary :all: --require-hashes -r requirements-reference.txt
+          curl -sSL -o ort.tgz "https://github.com/microsoft/onnxruntime/releases/download/${ORT_TAG}/onnxruntime-linux-${{ matrix.tgz }}-1.32.0.tgz"
+          WANT="${{ matrix.tgz == 'x64' && env.ORT_LINUX_X64_SHA256 || env.ORT_LINUX_ARM64_SHA256 }}"
+          echo "$WANT  ort.tgz" | sha256sum -c
+          mkdir official && tar xzf ort.tgz -C official --strip-components 1
+
+      - name: Referentno poredjenje (zvanicna biblioteka na ovom procesoru)
+        run: |
+          set -o pipefail
+          venv/bin/python scripts/reference_compare.py results/referenca 2>&1 | tee results/02-referentno-poredjenje.txt
+
+      - name: Zajednicko jezgro na racunaru (provere, sve slike, JNI)
+        if: always()
+        run: bash scripts/host-core.sh official results "${JAVA_HOME_17_X64:-}"
+
+      - name: Poredjenje teksta jezgra sa ocekivanim i tacnost citanja
+        if: always()
+        run: |
+          set -o pipefail
+          python3 functests/compare.py results/jezgro "racunar ${{ matrix.name }}, zvanicna biblioteka" 2>&1 | tee results/06-poredjenje-teksta.txt || code=$?
+          # razlike samo na ostecenim slikama se prijavljuju i traze obrazlozenje; razlika na cistoj slici je neuspeh
+          if grep -q -E "ISHOD_POREDJENJA=(NEDOSTAJU_FAJLOVI|RAZLIKE_I_NA_CISTIM_SLIKAMA)" results/06-poredjenje-teksta.txt; then exit 1; fi
+
+      # actions/upload-artifact v7.0.2 (Node.js 24)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: deo-racunar-${{ matrix.name }}
+          path: results/
+          retention-days: 30
+
+  # 2) Android biblioteka, provere i povezivanje - cetiri arhitekture
+  android-biblioteka:
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, armeabi-v7a, x86_64, x86]
+    name: android-${{ matrix.abi }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: SHA-256 svih fajlova probe
+        run: bash scripts/verify2.sh results
+
+      - name: NDK ${{ env.NDK_VERSION }} (zakljucan po SHA-256)
+        run: |
+          set -euo pipefail
+          curl -sSL -o ndk.zip "$NDK_URL"
+          echo "$NDK_SHA256  ndk.zip" | sha256sum -c
+          unzip -q ndk.zip && rm ndk.zip
+          test -d "android-ndk-$NDK_VERSION"
+          cat "android-ndk-$NDK_VERSION/source.properties"
+
+      - name: Izvor ONNX Runtime (zakljucan commit, bez izmena)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$ORT_TAG" https://github.com/microsoft/onnxruntime.git ort
+          test "$(git -C ort rev-parse HEAD)" = "$ORT_COMMIT"
+          test -z "$(git -C ort status --porcelain)"
+
+      - name: Alati za izgradnju
+        run: |
+          set -euo pipefail
+          python3 -m venv venv
+          venv/bin/pip install "cmake==3.31.6" "ninja==1.13.2" "flatbuffers==26.12.11" "numpy==2.5.5" "packaging==26.4"
+          venv/bin/cmake --version | head -1
+
+      - name: Izgradnja (${{ matrix.abi }}, Android 7.0 / API 24)
+        run: |
+          set -euo pipefail
+          export PATH="$PWD/venv/bin:$PATH"
+          bash scripts/android-build.sh "${{ matrix.abi }}" ort "android-ndk-$NDK_VERSION" "$PWD/out" 2>&1 | tee results/izgradnja-${{ matrix.abi }}.log | tail -40
+
+      - name: Provere biblioteke
+        run: bash scripts/android-libcheck.sh "${{ matrix.abi }}" out/MinSizeRel/libonnxruntime.so out/MinSizeRel/CMakeCache.txt "android-ndk-$NDK_VERSION" results
+
+      - name: Povezivanje probnih programa, jezgra i JNI sloja
+        run: bash scripts/android-link.sh "${{ matrix.abi }}" out/MinSizeRel ort/include/onnxruntime/core/session "android-ndk-$NDK_VERSION" results/paket
+
+      - name: Java deo JNI probe (dex za Android 7.0)
+        run: |
+          set -euo pipefail
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          mkdir -p classes dex
+          "$JAVA_HOME_17_X64/bin/javac" --release 8 -Xlint:all -Xlint:-options -Werror -d classes core/java/app/mojautodnevnik/ocrcore/*.java
+          PATH="$JAVA_HOME_17_X64/bin:$PATH" "$BT/d8" --min-api 24 --output dex $(find classes -name '*.class')
+          cp dex/classes.dex results/paket/madocr-test.dex
+          echo "D8=$(basename "$BT")  DEX_BAJTOVA=$(stat -c %s results/paket/madocr-test.dex)" | tee results/dex-${{ matrix.abi }}.txt
+
+      - name: Pakovanje i SHA-256
+        run: |
+          set -euo pipefail
+          cp out/MinSizeRel/libonnxruntime.so results/paket/
+          cp out/MinSizeRel/CMakeCache.txt results/CMakeCache-${{ matrix.abi }}.txt
+          (cd results/paket && sha256sum libonnxruntime.so libmadocr.so ortprobe ocrcli madocr-test.dex | tee ../sha256-${{ matrix.abi }}.txt)
+          {
+            echo "ABI=${{ matrix.abi }}"; echo "ORT_TAG=$ORT_TAG"; echo "ORT_COMMIT=$ORT_COMMIT"; echo "NDK=$NDK_VERSION"; echo "NDK_SHA256=$NDK_SHA256"
+            echo "LIB_SHA256=$(sha256sum results/paket/libonnxruntime.so | cut -d' ' -f1)"
+            echo "LIB_BAJTOVA=$(stat -c %s results/paket/libonnxruntime.so)"
+            echo "JEZGRO_JNI_BAJTOVA=$(stat -c %s results/paket/libmadocr.so)"
+            echo "MODELI_BAJTOVA=$(cat models/*.ort | wc -c)"
+          } | tee results/izgradnja-${{ matrix.abi }}.env
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: deo-android-${{ matrix.abi }}
+          path: results/
+          retention-days: 30
+
+  # 3) Emulator Android 7.0 (API 24): izvrsavanje modela, jezgra i JNI sloja - samo x86 i x86_64
+  emulator:
+    needs: android-biblioteka
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [x86_64, x86]
+    name: emulator-android-7.0-${{ matrix.abi }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      # actions/download-artifact v8.0.2 (Node.js 24) - biblioteka i programi iz istog pokretanja
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: deo-android-${{ matrix.abi }}
+          path: lib-artefakt
+
+      - name: SHA-256 biblioteke i programa iz izgradnje
+        run: |
+          set -euo pipefail
+          mkdir -p results
+          (cd lib-artefakt/paket && sha256sum -c ../sha256-${{ matrix.abi }}.txt) | tee results/01-sha256-paket.txt
+          grep -qx "PROVERA_BIBLIOTEKE_${{ matrix.abi }}=OK" lib-artefakt/provere-biblioteke-${{ matrix.abi }}.txt
+          bash scripts/verify2.sh results
+
+      - name: Dostupnost emulatora (slika sistema Android 7.0 i ubrzanje)
+        run: |
+          set -uo pipefail
+          {
+            echo "== Slika sistema"
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --list 2>/dev/null | grep -E "system-images;android-24;default;(x86|x86_64) " || true
+            if "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --list 2>/dev/null | grep -q "system-images;android-24;default;${{ matrix.abi }} "; then echo "SLIKA_SISTEMA_ANDROID_7.0_${{ matrix.abi }}=DOSTUPNA"; else echo "SLIKA_SISTEMA_ANDROID_7.0_${{ matrix.abi }}=NEDOSTUPNA"; fi
+            echo "== Ubrzanje (KVM)"
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
+            if [ -e /dev/kvm ]; then echo "KVM=DOSTUPAN"; else echo "KVM=NEDOSTUPAN"; fi
+          } 2>&1 | tee results/02-dostupnost-emulatora.txt
+          grep -q "=DOSTUPNA" results/02-dostupnost-emulatora.txt && grep -q "KVM=DOSTUPAN" results/02-dostupnost-emulatora.txt
+
+      # ReactiveCircus/android-emulator-runner v2.38.0 (Node.js 24)
+      - name: Proba u emulatoru
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 24
+          target: default
+          arch: ${{ matrix.abi }}
+          cores: 2
+          ram-size: 2048M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot
+          script: bash scripts/android-emurun.sh ${{ matrix.abi }} lib-artefakt/paket results
+
+      - name: Poredjenje teksta jezgra sa ocekivanim i tacnost citanja
+        if: always()
+        run: |
+          set -o pipefail
+          python3 functests/compare.py results/jezgro "emulator Android 7.0 ${{ matrix.abi }}, smanjena biblioteka" 2>&1 | tee results/06-poredjenje-teksta.txt || code=$?
+          if grep -q -E "ISHOD_POREDJENJA=(NEDOSTAJU_FAJLOVI|RAZLIKE_I_NA_CISTIM_SLIKAMA)" results/06-poredjenje-teksta.txt; then exit 1; fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: deo-emulator-${{ matrix.abi }}
+          path: results/
+          retention-days: 30
+
+  # 4) Zajednicko jezgro na iOS-u (biblioteka iz ranijeg pokretanja, bez nove izgradnje)
+  ios-jezgro:
+    name: ios-jezgro-simulator
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: SHA-256 svih fajlova probe
+        run: bash scripts/verify2.sh results
+
+      - name: "Biblioteka iz pokretanja ort-ios-minimal broj 2"
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: onnxruntime-ios15-minimal
+          path: libdl
+          run-id: ${{ env.IOS_BUILD_RUN_ID }}
+          github-token: ${{ github.token }}
+
+      - name: SHA-256 iOS biblioteke
+        run: |
+          set -euo pipefail
+          echo "$IOS_LIB_ZIP_SHA256  libdl/onnxruntime-ios15-minimal.zip" | shasum -a 256 -c | tee results/01-sha256-ios-biblioteka.txt
+          mkdir lib && unzip -q libdl/onnxruntime-ios15-minimal.zip -d lib
+          (cd lib && shasum -a 256 -c ../libdl/sha256-fajlovi.txt) | tail -2 | tee -a results/01-sha256-ios-biblioteka.txt
+          xcodebuild -version | tee results/00-xcode.txt
+
+      - name: Jezgro - povezivanje (uredjaj i simulator) i sve probne slike u simulatoru
+        run: bash scripts/ios-core.sh lib results
+
+      - name: Poredjenje teksta jezgra sa ocekivanim i tacnost citanja
+        if: always()
+        run: |
+          set -o pipefail
+          python3 functests/compare.py results/jezgro "iOS simulator, smanjena biblioteka" 2>&1 | tee results/06-poredjenje-teksta.txt || code=$?
+          if grep -q -E "ISHOD_POREDJENJA=(NEDOSTAJU_FAJLOVI|RAZLIKE_I_NA_CISTIM_SLIKAMA)" results/06-poredjenje-teksta.txt; then exit 1; fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: deo-ios-jezgro
+          path: results/
+          retention-days: 30
+
+  # 5) Jedan zbirni artefakt
+  zbirno:
+    needs: [racunar, android-biblioteka, emulator, ios-jezgro]
+    if: always()
+    name: zbirni-rezultat
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: deo-*
+          path: rezultat
+
+      - name: Zbirni pregled
+        env:
+          ISHOD_RACUNAR: ${{ needs.racunar.result }}
+          ISHOD_ANDROID: ${{ needs.android-biblioteka.result }}
+          ISHOD_EMULATOR: ${{ needs.emulator.result }}
+          ISHOD_IOS: ${{ needs.ios-jezgro.result }}
+        run: bash scripts/summary2.sh rezultat
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ocr-android-arm-rezultat
+          path: rezultat/
+          retention-days: 30

@@ -1,0 +1,26 @@
+0	latin	MOL SERBIA D.0.0.
+1	latin	BS NIS Jug
+2	latin	Bulevar Nemanjića 88, Nis
+3	latin	PIB: 103987456
+4	latin	E FISKALNI RAČUN
+5	latin	Kasir:
+5	latin	Milos 2.
+6	latin	PROMET PRODAJA
+6	latin	---
+7	latin	Artikli
+8	latin	EVO DIZEL /L (D)
+9	latin	52,10 L × 199,90 RSD/L
+9	latin	10.414,79
+10	latin	Ukupan iznos:
+10	latin	10.414,79
+11	latin	Platna kartica:
+11	latin	10.414,79
+12	latin	D
+12	latin	0-PDV
+12	latin	20,00%
+12	latin	1.735,80
+13	latin	PFR vreme:
+13	latin	21.09.2026. 18:02:11
+14	latin	PFR broj računa:
+14	latin	MN450P67-MN450P67-8891
+15	latin	KRAJ FISKALNOG RAČUNA =

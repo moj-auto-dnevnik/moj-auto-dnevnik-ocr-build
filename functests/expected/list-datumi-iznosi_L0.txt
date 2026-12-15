@@ -1,0 +1,29 @@
+0	latin	12.11.2026.
+1	latin	12.11.2026
+2	latin	12. 11. 2026
+3	latin	12/11/2026
+4	latin	2026-11-12
+5	latin	12.11.26 14:32
+6	latin	12.11.2026. 14:32:05
+7	latin	1.234,56
+8	latin	1,234.56
+9	latin	12.180,00
+10	latin	0,00
+11	latin	198,00
+11	latin	RSD/L
+12	latin	1,459
+12	latin	EUR/L
+13	latin	78,50
+13	mixed	ДЕН/L
+14	latin	45,32
+14	latin	L
+15	latin	45,32
+15	latin	L x 198,00
+16	latin	43,27
+16	latin	Liter
+17	latin	PDV
+17	latin	20,00%
+18	cyrillic	ДДв
+18	latin	18%
+19	latin	MwSt
+19	latin	: 19,00%
