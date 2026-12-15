@@ -1,40 +1,92 @@
-# Provera funkcionalnosti smanjene ONNX Runtime biblioteke za iOS 15.0 (izdvojena proba, ne aplikacija).
-# Rucno pokretanje. Bez tajni, bez potpisivanja, bez otpremanja, bez mreze u probnom programu.
-# Koristi biblioteku iz izgradnje ort-ios-minimal #1 (artifacts/) i tri PaddleOCR modela (models/), sve po SHA-256.
-# Rezultat: artefakti "ort-ios-proba-xcode-26.6" i "ort-ios-proba-xcode-16.4-ios15".
+# Proba funkcionalnosti smanjene ONNX Runtime biblioteke za iOS 15.0 (izdvojena proba, ne aplikacija).
+# Bez tajni, bez potpisivanja, bez otpremanja, bez mreze u probnom programu.
+# Biblioteka se uzima iz artefakta "onnxruntime-ios15-minimal" (izgradnja ort-ios-minimal) i proverava po SHA-256.
+#  - Redovno: poziva je ort-ios-minimal posle uspesne izgradnje (ista pokretanja, bez rucnog prenosenja).
+#  - Rucno (samo ako treba ponoviti probu bez ponovne izgradnje): uneti broj pokretanja izgradnje i SHA-256 ZIP-a.
+# Rezultat: artefakti "ort-ios-proba-xcode-26.6" i "ort-ios-proba-xcode-16.4".
 name: ort-ios-functional
 
 on:
+  workflow_call:
+    inputs:
+      lib_sha256:
+        description: "SHA-256 ZIP-a biblioteke iz izgradnje"
+        required: true
+        type: string
+      build_run_id:
+        description: "Broj pokretanja izgradnje (prazno = isto pokretanje)"
+        required: false
+        type: string
+        default: ""
   workflow_dispatch:
+    inputs:
+      lib_sha256:
+        description: "SHA-256 ZIP-a biblioteke (iz onnxruntime-ios15-minimal.zip.sha256)"
+        required: true
+        type: string
+      build_run_id:
+        description: "Broj pokretanja izgradnje ort-ios-minimal (broj iz adrese stranice pokretanja)"
+        required: true
+        type: string
 
 permissions:
   contents: read
+  actions: read
 
 env:
-  EXPECT_LIB_ZIP: 9828e334095e4ae5e84df2251f1fe6276d24a9226ff7d88b0a2318654d9a3679
+  EXPECT_LIB_ZIP: ${{ inputs.lib_sha256 }}
+  EXPECT_PATCH: e5ded091254dc3cd323807de0c4b114ab96bb7a9c3c13e91cafbbb6b5731bb34
   EXPECT_DET: 44870ffd79f9a7bd72d983f11afac9302c449b5e110b807dae1b0b93d954e3c5
   EXPECT_LATIN: a44dbe5685c1b92a3fa452776f22f9ddf6f01886ecffe28bd3672c5c41c86700
   EXPECT_CYRILLIC: cec74fb8078fb28ec3b775a6e8abfc6a883856bf653be006942dafc69946de01
 
 jobs:
-  # 1) Povezivanje i rad sa alatom kojim se gradi aplikacija (Xcode 26.6), najnoviji dostupni simulator.
-  xcode-26-6:
-    runs-on: macos-26
+  proba:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # alat kojim se gradi aplikacija
+          - xcode: "26.6"
+            runner: macos-26
+          # alat kojim je biblioteka izgradjena
+          - xcode: "16.4"
+            runner: macos-15
+    name: xcode-${{ matrix.xcode }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode }}.app/Contents/Developer
     steps:
       # actions/checkout v7.0.1 (Node.js 24)
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
-      - name: Xcode 26.6
+      - name: Xcode ${{ matrix.xcode }}
         run: |
           set -euo pipefail
           mkdir -p results
           xcodebuild -version | tee results/00-xcode.txt
-          grep -qx "Xcode 26.6" results/00-xcode.txt
+          grep -qx "Xcode ${{ matrix.xcode }}" results/00-xcode.txt
 
-      - name: SHA-256 biblioteke, modela i probnih podataka
+      # actions/download-artifact v8.0.2 (Node.js 24) - biblioteka iz istog pokretanja
+      - name: Biblioteka iz izgradnje (isto pokretanje)
+        if: ${{ inputs.build_run_id == '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: onnxruntime-ios15-minimal
+          path: libdl
+
+      # actions/download-artifact v8.0.2 (Node.js 24) - biblioteka iz ranijeg pokretanja izgradnje
+      - name: Biblioteka iz izgradnje (ranije pokretanje)
+        if: ${{ inputs.build_run_id != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: onnxruntime-ios15-minimal
+          path: libdl
+          run-id: ${{ inputs.build_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: SHA-256 biblioteke, zakrpe, modela i probnih podataka
         run: bash scripts/verify.sh results
 
       - name: Povezivanje (uredjaj arm64 i simulator) i velicine
@@ -45,85 +97,13 @@ jobs:
 
       - name: Zbirni pregled
         if: always()
-        run: bash scripts/summary.sh results "Xcode 26.6"
+        run: bash scripts/summary.sh results "Xcode ${{ matrix.xcode }}"
 
       # actions/upload-artifact v7.0.2 (Node.js 24)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: ort-ios-proba-xcode-26.6
-          path: results/
-          retention-days: 30
-          if-no-files-found: warn
-
-  # 2) Isti postupak alatom kojim je biblioteka izgradjena (Xcode 16.4) i pokusaj na simulatoru iOS 15.x.
-  #    Simulator iOS 15.x se preuzima besplatno od Apple-a ako je dostupan; ako nije, to se samo evidentira.
-  xcode-16-4-ios15:
-    runs-on: macos-15
-    timeout-minutes: 120
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
-    steps:
-      # actions/checkout v7.0.1 (Node.js 24)
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      - name: Xcode 16.4
-        run: |
-          set -euo pipefail
-          mkdir -p results
-          xcodebuild -version | tee results/00-xcode.txt
-          grep -qx "Xcode 16.4" results/00-xcode.txt
-
-      - name: SHA-256 biblioteke, modela i probnih podataka
-        run: bash scripts/verify.sh results
-
-      - name: Povezivanje (uredjaj arm64 i simulator) i velicine
-        run: bash scripts/build.sh results
-
-      - name: Tri modela u iOS simulatoru (najnoviji dostupni)
-        run: bash scripts/simrun.sh results najnoviji
-
-      - name: Preuzimanje simulatora iOS 15.5 (besplatno; neuspeh se samo evidentira)
-        id: ios15
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        timeout-minutes: 60
-        run: |
-          set -uo pipefail
-          L=results/04-ios15-preuzimanje.txt
-          {
-            echo "== Pre preuzimanja"; xcrun simctl list runtimes
-            echo "== Pokusaj 1: xcodebuild -downloadPlatform iOS -buildVersion 15.5"
-            xcodebuild -downloadPlatform iOS -buildVersion 15.5; echo "izlazni kod: $?"
-            if ! xcrun simctl list runtimes | grep -q "iOS 15\."; then
-              echo "== Pokusaj 2: xcodes runtimes install \"iOS 15.5\""
-              sudo xcodes runtimes install "iOS 15.5"; echo "izlazni kod: $?"
-            fi
-            echo "== Posle preuzimanja"; xcrun simctl list runtimes
-          } > "$L" 2>&1
-          tail -25 "$L"
-          xcrun simctl list runtimes | grep -q "iOS 15\."
-
-      - name: Tri modela u simulatoru iOS 15.x
-        if: ${{ !cancelled() }}
-        run: |
-          set -uo pipefail
-          bash scripts/simrun.sh results 15; code=$?
-          if [ "$code" = "10" ] || [ "$code" = "11" ]; then
-            echo "OGRANICENJE: simulator iOS 15.x nije dostupan na ovom racunaru (kod $code). Najniza verzija sistema se ne menja." | tee -a results/03-simulator-ios-15.txt
-            exit 0
-          fi
-          exit "$code"
-
-      - name: Zbirni pregled
-        if: always()
-        run: bash scripts/summary.sh results "Xcode 16.4"
-
-      # actions/upload-artifact v7.0.2 (Node.js 24)
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: ort-ios-proba-xcode-16.4-ios15
+          name: ort-ios-proba-xcode-${{ matrix.xcode }}
           path: results/
           retention-days: 30
           if-no-files-found: warn

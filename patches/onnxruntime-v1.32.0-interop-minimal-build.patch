@@ -1,0 +1,25 @@
+--- a/onnxruntime/core/session/interop_api.cc
++++ b/onnxruntime/core/session/interop_api.cc
+@@ -410,6 +410,22 @@
+   API_IMPL_END
+ }
+ 
++// The three Release functions below are referenced unconditionally by ort_interop_api, but v1.32.0 defines them only
++// in the !ORT_MINIMAL_BUILD block above. A minimal build cannot create an importer or a handle (every creating
++// function returns ORT_NOT_IMPLEMENTED), so there is nothing to release: the bodies are the ones the upstream source
++// already provides for ORT_MINIMAL_BUILD inside those definitions.
++ORT_API(void, OrtInteropAPI::ReleaseExternalResourceImporter, _Frees_ptr_opt_ OrtExternalResourceImporter* importer) {
++  ORT_UNUSED_PARAMETER(importer);
++}
++
++ORT_API(void, OrtInteropAPI::ReleaseExternalMemoryHandle, _Frees_ptr_opt_ OrtExternalMemoryHandle* handle) {
++  ORT_UNUSED_PARAMETER(handle);
++}
++
++ORT_API(void, OrtInteropAPI::ReleaseExternalSemaphoreHandle, _Frees_ptr_opt_ OrtExternalSemaphoreHandle* handle) {
++  ORT_UNUSED_PARAMETER(handle);
++}
++
+ #endif  // !defined(ORT_MINIMAL_BUILD)
+ 
+ static constexpr OrtInteropApi ort_interop_api = {
