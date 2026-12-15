@@ -4,8 +4,8 @@
 3	latin	Äpfel öl Übung
 4	cyrillic	Ђорђе Ћуприја Ђубав Њива Џак
 5	cyrillic	ђћљњџЂђљњџ
-6	cyrillic	Ѓори Керка Свезда Јагода
-7	latin	ńksj řκsj
+6	cyrillic	Ѓорѓи ќерка Ѕвезда Јагода
+7	latin	ńćsj ńKSJ
 8	latin	Špela Žiga Črt
 9	latin	Abcdefghijklm Nopqrstuvwxyz
 10	cyrillic	Абвгдежзиј клм Нопрстуфхцчш

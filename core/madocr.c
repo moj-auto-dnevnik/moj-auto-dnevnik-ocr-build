@@ -1,6 +1,7 @@
 /* Zajednicko OCR jezgro (Android i iOS) - izdvojena implementacija, nije deo aplikacije.
- * Tok: slika -> smanjenje -> detekcija teksta (PP-OCRv5 mobile det) -> okviri redova -> isecanje ->
- * citanje svakog reda sa oba modela (latinica, cirilica) -> izbor citanja -> redosled -> rezultat.
+ * Tok: slika -> smanjenje -> detekcija teksta (PP-OCRv5 mobile det; po potrebi po trakama) -> provera orijentacije
+ * (polozena ili naopaka slika) -> okviri redova -> isecanje -> citanje svakog reda sa oba modela (latinica, cirilica)
+ * -> spajanje pisama i ponovno citanje komada drugog pisma -> redosled -> rezultat sa oznakom nesigurnih znakova.
  * Nema mreze, fajlova ni globalnog stanja; sve greske se vracaju kao kod + poruka. */
 #if !defined(__APPLE__) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
@@ -30,10 +31,38 @@
 #define MAX_CROP_PIXELS 8000000LL
 #define DEFAULT_MAX_SIDE 1280
 #define DEFAULT_THREADS 2
+#define RARE_OVER_CHAR 20.0f   /* retko slovo prema izabranom znaku */
+#ifndef RARE_OVER_BLANK
+#define RARE_OVER_BLANK 5.0f   /* retko slovo prema praznom mestu */
+#endif
+#define FOREIGN_MIN 0.2f
+#define REREAD_MIN_CONF 0.6f
+#define MAX_REREADS 8          /* po jednom redu */
+#define DET_BAND_OVERLAP 96
+#define ORIENT_SAMPLES 4
+#define ORIENT_MARGIN 0.08
+#define UNC_RATIO 0.3f         /* drugi kandidat sa bar 30 % verovatnoce izabranog: znak je nesiguran */
+
+#ifdef MADOCR_FAULT_TEST
+/* Samo za probe: N-to zauzimanje memorije u jezgru ne uspeva (provera da se svaka greska bezbedno vraca). */
+static atomic_long g_alloc_count, g_fail_at = -1;
+void madocr_test_fail_at(long n) { atomic_store(&g_alloc_count, 0); atomic_store(&g_fail_at, n); }
+long madocr_test_alloc_count(void) { return atomic_load(&g_alloc_count); }
+static int x_fail(void) { long c = atomic_fetch_add(&g_alloc_count, 1), f = atomic_load(&g_fail_at); return f >= 0 && c == f; }
+static void* x_malloc(size_t n) { return x_fail() ? NULL : malloc(n); }
+static void* x_calloc(size_t a, size_t b) { return x_fail() ? NULL : calloc(a, b); }
+static void* x_realloc(void* p, size_t n) { return x_fail() ? NULL : realloc(p, n); }
+#define malloc x_malloc
+#define calloc x_calloc
+#define realloc x_realloc
+#endif
+
+typedef struct { uint32_t cp; uint8_t cls, rare; } DictInfo;
+static DictInfo* dict_info(const char* const* dict, size_t K, int cyrillic_model);
 
 struct MadOcr {
   const OrtApi* g; OrtEnv* env; OrtSession* sess[3]; OrtMemoryInfo* mi; OrtRunOptions* ro; OrtAllocator* al;
-  char* in_name[3]; char* out_name[3];
+  char* in_name[3]; char* out_name[3]; DictInfo* di[3];
   atomic_flag busy; atomic_int cancel;
   char err[512];
 };
@@ -107,6 +136,7 @@ void madocr_destroy(MadOcr* h) {
     if (h->mi) h->g->ReleaseMemoryInfo(h->mi);
     if (h->env) h->g->ReleaseEnv(h->env);
   }
+  free(h->di[1]); free(h->di[2]);
   free(h);
 }
 int madocr_create(const MadOcrModels* m, MadOcr** out, char* err, size_t err_len) {
@@ -127,6 +157,8 @@ int madocr_create(const MadOcrModels* m, MadOcr** out, char* err, size_t err_len
   h = (MadOcr*)calloc(1, sizeof *h);
   if (!h) { if (err) snprintf(err, err_len, "nema memorije"); return MADOCR_ERR_MEMORY; }
   atomic_flag_clear(&h->busy); atomic_store(&h->cancel, 0);
+  h->di[1] = dict_info(MADOCR_DICT_LATIN, MADOCR_DICT_LATIN_N, 0); h->di[2] = dict_info(MADOCR_DICT_CYRILLIC, MADOCR_DICT_CYRILLIC_N, 1);
+  if (!h->di[1] || !h->di[2]) { snprintf(h->err, sizeof h->err, "nema memorije"); code = MADOCR_ERR_MEMORY; goto fail; }
   h->g = OrtGetApiBase()->GetApi(ORT_API_VERSION);
   if (!h->g) { snprintf(h->err, sizeof h->err, "ONNX Runtime ne podrzava API %d", ORT_API_VERSION); goto fail; }
   if (ort_fail(h, h->g->CreateEnv(ORT_LOGGING_LEVEL_ERROR, "madocr", &h->env))) goto fail;
@@ -147,6 +179,7 @@ int madocr_create(const MadOcrModels* m, MadOcr** out, char* err, size_t err_len
   h->g->ReleaseSessionOptions(so);
   *out = h; return MADOCR_OK;
 fail:
+  if (strstr(h->err, "alloc")) code = MADOCR_ERR_MEMORY; /* ONNX Runtime nije dobio memoriju pri ucitavanju modela */
   if (err) snprintf(err, err_len, "%s", h->err);
   if (so) h->g->ReleaseSessionOptions(so);
   madocr_destroy(h); return code;
@@ -158,21 +191,29 @@ void madocr_cancel(MadOcr* h) {
 }
 
 /* ---------- slika ---------- */
-typedef struct { const uint8_t* d; int w, h, stride, fmt; } Src;
+/* Pogled na sliku: rot = broj okretanja za 90 stepeni u smeru kazaljke (bez kopiranja slike). w,h su mere pogleda. */
+typedef struct { const uint8_t* d; int w, h, bw, bh, stride, fmt, rot; } Src;
 static inline void px(const Src* s, int x, int y, float* rgb) {
-  const uint8_t* p = s->d + (size_t)y * (size_t)s->stride;
+  int ox = x, oy = y; const uint8_t* p;
+  switch (s->rot) {
+    case 1: ox = y; oy = s->bh - 1 - x; break;
+    case 2: ox = s->bw - 1 - x; oy = s->bh - 1 - y; break;
+    case 3: ox = s->bw - 1 - y; oy = x; break;
+    default: break;
+  }
+  p = s->d + (size_t)oy * (size_t)s->stride;
   switch (s->fmt) {
-    case MADOCR_PIXEL_GRAY: rgb[0] = rgb[1] = rgb[2] = p[x]; break;
-    case MADOCR_PIXEL_RGB: p += (size_t)x * 3; rgb[0] = p[0]; rgb[1] = p[1]; rgb[2] = p[2]; break;
-    case MADOCR_PIXEL_BGRA: p += (size_t)x * 4; rgb[0] = p[2]; rgb[1] = p[1]; rgb[2] = p[0]; break;
-    default: p += (size_t)x * 4; rgb[0] = p[0]; rgb[1] = p[1]; rgb[2] = p[2]; break;
+    case MADOCR_PIXEL_GRAY: rgb[0] = rgb[1] = rgb[2] = p[ox]; break;
+    case MADOCR_PIXEL_RGB: p += (size_t)ox * 3; rgb[0] = p[0]; rgb[1] = p[1]; rgb[2] = p[2]; break;
+    case MADOCR_PIXEL_BGRA: p += (size_t)ox * 4; rgb[0] = p[2]; rgb[1] = p[1]; rgb[2] = p[0]; break;
+    default: p += (size_t)ox * 4; rgb[0] = p[0]; rgb[1] = p[1]; rgb[2] = p[2]; break;
   }
 }
 static int bytes_per_pixel(int fmt) { return fmt == MADOCR_PIXEL_GRAY ? 1 : fmt == MADOCR_PIXEL_RGB ? 3 : 4; }
 
 /* Tezine za promenu velicine (trougaoni filter; pri smanjenju siri se sa odnosom, kao kod kvalitetnog smanjenja). */
 typedef struct { int* start; int* cnt; float* w; int maxk; } Taps;
-static void taps_free(Taps* t) { free(t->start); free(t->cnt); free(t->w); }
+static void taps_free(Taps* t) { free(t->start); free(t->cnt); free(t->w); t->start = NULL; t->cnt = NULL; t->w = NULL; }
 static int taps_make(int in, int out, Taps* t) {
   double scale = (double)in / (double)out, fs = scale < 1.0 ? 1.0 : scale, support = fs; int i, k;
   t->maxk = (int)ceil(support) * 2 + 1;
@@ -232,7 +273,11 @@ static int infer(MadOcr* h, int which, float* data, int64_t H, int64_t W, OrtVal
   ins[0] = h->in_name[which]; outs[0] = h->out_name[which];
   s = h->g->Run(h->sess[which], h->ro, ins, (const OrtValue* const*)&iv, 1, outs, 1, out);
   h->g->ReleaseValue(iv);
-  if (s) { ort_fail(h, s); if (*out) { h->g->ReleaseValue(*out); *out = NULL; } return atomic_load(&h->cancel) ? MADOCR_ERR_CANCELLED : MADOCR_ERR_RUNTIME; }
+  if (s) {
+    ort_fail(h, s); if (*out) { h->g->ReleaseValue(*out); *out = NULL; }
+    if (atomic_load(&h->cancel)) return MADOCR_ERR_CANCELLED;
+    return strstr(h->err, "alloc") || strstr(h->err, "memory") ? MADOCR_ERR_MEMORY : MADOCR_ERR_RUNTIME;
+  }
   if (ort_fail(h, h->g->GetTensorTypeAndShape(*out, &ti))) goto bad;
   if (ort_fail(h, h->g->GetDimensionsCount(ti, nd))) goto bad;
   if (*nd > 4) { snprintf(h->err, sizeof h->err, "neocekivan oblik izlaza modela"); goto bad; }
@@ -334,35 +379,144 @@ static int is_letter(uint32_t c) {
   if (is_cyr(c)) return c != 0x482;
   return 0;
 }
-static void count_letters(const char* s, int* letters, int* cyr) {
-  *letters = 0; *cyr = 0;
-  while (*s) { uint32_t c = utf8_next(&s); if (is_letter(c)) (*letters)++; if (is_cyr(c)) (*cyr)++; }
+/* ---------- spisak znakova: pismo i retka slova ---------- */
+enum { CL_OTHER = 0, CL_LAT = 1, CL_CYR = 2, CL_FOREIGN = 3 };
+/* Slova koja modeli retko vide u obuci pa ih potcenjuju (vidi core/README.md, "Retka slova"). */
+static const uint32_t RARE_LAT[] = { 0x10C,0x10D,0x106,0x107,0x160,0x161,0x17D,0x17E,0x110,0x111, 0 };
+static const uint32_t RARE_CYR[] = { 0x403,0x453,0x40C,0x45C,0x405,0x455,0x402,0x452,0x40B,0x45B,0x409,0x459,0x40A,0x45A,0x40F,0x45F, 0 };
+static int in_list(const uint32_t* l, uint32_t c) { for (; *l; l++) if (*l == c) return 1; return 0; }
+static DictInfo* dict_info(const char* const* dict, size_t K, int cyrillic_model) {
+  DictInfo* d = (DictInfo*)calloc(K, sizeof(DictInfo)); size_t i;
+  if (!d) return NULL;
+  for (i = 1; i < K; i++) {
+    const char* s = dict[i]; uint32_t c = utf8_next(&s);
+    if (*s) { d[i].cp = 0; d[i].cls = CL_OTHER; continue; } /* vise znakova u jednom unosu: bez posebnih pravila */
+    d[i].cp = c;
+    d[i].cls = (uint8_t)(is_cyr(c) && is_letter(c) ? CL_CYR : (c >= 0x370 && c <= 0x3FF && is_letter(c)) ? CL_FOREIGN : (c < 0x250 && is_letter(c)) ? CL_LAT : CL_OTHER);
+    d[i].rare = (uint8_t)in_list(cyrillic_model ? RARE_CYR : RARE_LAT, c);
+  }
+  return d;
 }
 
-typedef struct { char* text; float conf; int* step; float* cc; int n; int T; } Reading; /* step[i], cc[i] = korak modela i pouzdanost i-tog znaka */
-static void reading_free(Reading* r) { free(r->text); free(r->step); free(r->cc); r->text = NULL; r->step = NULL; r->cc = NULL; }
-/* CTC: najverovatniji znak po koraku, bez ponavljanja i praznog znaka; pouzdanost = prosek. */
-static int decode(const float* p, size_t T, size_t K, const char* const* dict, Reading* r) {
-  size_t t, cap = T * 4 + 1, len = 0; int prev = 0, n = 0; double sum = 0; char* text = (char*)malloc(cap); int* step = (int*)malloc(sizeof(int) * (T + 1)); float* cc = (float*)malloc(sizeof(float) * (T + 1));
-  char* a; char* b;
-  r->text = NULL; r->step = NULL; r->cc = NULL; r->conf = 0; r->n = 0;
-  if (!text || !step || !cc) { free(text); free(step); free(cc); return 0; }
+/* ---------- citanje jednog reda ---------- */
+#define FL_BOOST 1   /* retko slovo izabrano kalibracijom */
+#define FL_SCRIPT 2  /* znak treceg pisma zamenjen kandidatom pisma reci */
+typedef struct {
+  char* text; float conf; int n, T;
+  int* step; float* cc;          /* korak modela i pouzdanost i-tog znaka */
+  uint32_t* cp;                  /* znak (kodna tacka) */
+  uint32_t* acp; float* aq;      /* drugi kandidat na istom mestu i njegova verovatnoca (0 = nema) */
+  uint8_t* fl;
+} Reading;
+static void reading_free(Reading* r) {
+  free(r->text); free(r->step); free(r->cc); free(r->cp); free(r->acp); free(r->aq); free(r->fl);
+  memset(r, 0, sizeof *r);
+}
+static size_t put_utf8(char* o, uint32_t c) {
+  if (c < 0x80) { o[0] = (char)c; return 1; }
+  if (c < 0x800) { o[0] = (char)(0xC0 | (c >> 6)); o[1] = (char)(0x80 | (c & 0x3F)); return 2; }
+  if (c < 0x10000) { o[0] = (char)(0xE0 | (c >> 12)); o[1] = (char)(0x80 | ((c >> 6) & 0x3F)); o[2] = (char)(0x80 | (c & 0x3F)); return 3; }
+  o[0] = (char)(0xF0 | (c >> 18)); o[1] = (char)(0x80 | ((c >> 12) & 0x3F)); o[2] = (char)(0x80 | ((c >> 6) & 0x3F)); o[3] = (char)(0x80 | (c & 0x3F)); return 4;
+}
+/* Slova koja izgledaju isto u oba pisma (A/А, e/е, P/Р ...). */
+static const uint32_t TWIN_LAT[] = { 'A','B','C','E','H','K','M','O','P','T','X','a','c','e','o','p','x','y','J','j', 0 };
+static const uint32_t TWIN_CYR[] = { 0x410,0x412,0x421,0x415,0x41D,0x41A,0x41C,0x41E,0x420,0x422,0x425,0x430,0x441,0x435,0x43E,0x440,0x445,0x443,0x408,0x458, 0 };
+static uint32_t twin_to_cyr(uint32_t c) { int i; for (i = 0; TWIN_LAT[i]; i++) if (TWIN_LAT[i] == c) return TWIN_CYR[i]; return 0; }
+static uint32_t twin_to_lat(uint32_t c) { int i; for (i = 0; TWIN_CYR[i]; i++) if (TWIN_CYR[i] == c) return TWIN_LAT[i]; return 0; }
+
+/* CTC: najverovatniji znak po koraku, bez ponavljanja i praznog znaka; pouzdanost = prosek.
+ * boost: kalibracija retkih slova - retko slovo pobedjuje ako mu je verovatnoca bar 1/RARE_OVER_CHAR verovatnoce
+ * izabranog znaka (odnosno 1/RARE_OVER_BLANK praznog mesta). Izbor je uvek izmedju kandidata samog modela. */
+static int decode(const float* p, size_t T, size_t K, const char* const* dict, const DictInfo* di, int boost, Reading* r) {
+  size_t t, cap = T + 1, len = 0, tcap; int prev = 0, n = 0, i, a, b, w0; double sum = 0; int sum_n;
+  int* idx = (int*)malloc(sizeof(int) * cap); uint32_t* fix_lat = (uint32_t*)calloc(cap, sizeof(uint32_t)); uint32_t* fix_cyr = (uint32_t*)calloc(cap, sizeof(uint32_t));
+  float* fix_lat_q = (float*)calloc(cap, sizeof(float)); float* fix_cyr_q = (float*)calloc(cap, sizeof(float)); char* text = NULL;
+  memset(r, 0, sizeof *r);
+  r->step = (int*)malloc(sizeof(int) * cap); r->cc = (float*)malloc(sizeof(float) * cap); r->cp = (uint32_t*)malloc(sizeof(uint32_t) * cap);
+  r->acp = (uint32_t*)calloc(cap, sizeof(uint32_t)); r->aq = (float*)calloc(cap, sizeof(float)); r->fl = (uint8_t*)calloc(cap, 1);
+  if (!idx || !fix_lat || !fix_cyr || !fix_lat_q || !fix_cyr_q || !r->step || !r->cc || !r->cp || !r->acp || !r->aq || !r->fl) goto fail;
   for (t = 0; t < T; t++) {
-    const float* q = p + t * K; size_t k, best = 0;
+    const float* q = p + t * K; size_t k, best = 0, first; int boosted = 0;
     for (k = 1; k < K; k++) if (q[k] > q[best]) best = k;
+    first = best;
+    if (boost) {
+      size_t rb = 0;
+      for (k = 1; k < K; k++) if (di[k].rare && (!rb || q[k] > q[rb])) rb = k;
+      if (rb && rb != best && q[rb] * (best == 0 ? RARE_OVER_BLANK : RARE_OVER_CHAR) > q[best]) { best = rb; boosted = 1; }
+    }
     if (best != 0 && (int)best != prev) {
-      size_t l = strlen(dict[best]);
-      if (len + l + 1 > cap) break;
-      memcpy(text + len, dict[best], l); len += l; step[n] = (int)t; cc[n] = q[best]; n++; sum += q[best];
+      size_t second = 0;
+      idx[n] = (int)best; r->step[n] = (int)t; r->cc[n] = q[best]; r->cp[n] = di[best].cp ? di[best].cp : 0xFFFD; sum += q[best];
+      if (boosted) { r->fl[n] = FL_BOOST; if (first != 0) second = first; }
+      if (!second) for (k = 1; k < K; k++) if (k != best && (!second || q[k] > q[second])) second = k;
+      if (second && di[second].cp) { r->acp[n] = di[second].cp; r->aq[n] = q[second]; }
+      if (di[best].cls == CL_FOREIGN) { /* najbolji latinicni i cirilicni kandidat na istom mestu */
+        size_t bl = 0, bc = 0;
+        for (k = 1; k < K; k++) { if (di[k].cls == CL_LAT && (!bl || q[k] > q[bl])) bl = k; if (di[k].cls == CL_CYR && (!bc || q[k] > q[bc])) bc = k; }
+        if (bl) { fix_lat[n] = di[bl].cp; fix_lat_q[n] = q[bl]; }
+        if (bc) { fix_cyr[n] = di[bc].cp; fix_cyr_q[n] = q[bc]; }
+      }
+      n++;
     }
     prev = (int)best;
   }
-  text[len] = 0; r->conf = n ? (float)(sum / n) : 0;
-  /* odbaci razmake na krajevima (koraci ostaju poravnati sa znakovima) */
-  a = text; b = text + len; { int skip = 0; while (*a == ' ') { a++; skip++; } while (b > a && b[-1] == ' ') { b--; n--; } if (skip) { size_t keep = (size_t)(n - skip > 0 ? n - skip : 0); memmove(step, step + skip, sizeof(int) * keep); memmove(cc, cc + skip, sizeof(float) * keep); n -= skip; } }
-  if (n < 0) n = 0;
-  memmove(text, a, (size_t)(b - a)); text[b - a] = 0;
-  r->text = text; r->step = step; r->cc = cc; r->n = n; r->T = (int)T; return 1;
+  sum_n = n;
+  /* znak treceg pisma (npr. grcko omikron) usred reci nasih pisama: uzima se kandidat pisma te reci sa istog mesta,
+     ako ga model vidi sa bar FOREIGN_MIN udela; inace znak ostaje kako je procitan */
+  for (w0 = 0; w0 < n; ) {
+    int w1 = w0, nl = 0, nc = 0, nf = 0;
+    while (w1 < n && r->cp[w1] != ' ') { uint8_t c = di[idx[w1]].cls; if (c == CL_LAT) nl++; else if (c == CL_CYR) nc++; else if (c == CL_FOREIGN) nf++; w1++; }
+    if (nf > 0 && nl + nc >= 2 * nf) {
+      int want_cyr = nc > nl;
+      for (i = w0; i < w1; i++) {
+        uint32_t cand = 0; float cq = 0;
+        if (di[idx[i]].cls != CL_FOREIGN) continue;
+        if (want_cyr) { cand = fix_cyr[i]; cq = fix_cyr_q[i]; if (fix_lat[i] && twin_to_cyr(fix_lat[i]) && fix_lat_q[i] > cq) { cand = twin_to_cyr(fix_lat[i]); cq = fix_lat_q[i]; } }
+        else { cand = fix_lat[i]; cq = fix_lat_q[i]; if (fix_cyr[i] && twin_to_lat(fix_cyr[i]) && fix_cyr_q[i] > cq) { cand = twin_to_lat(fix_cyr[i]); cq = fix_cyr_q[i]; } }
+        if (cand && cq >= FOREIGN_MIN * r->cc[i]) { r->acp[i] = r->cp[i]; r->aq[i] = r->cc[i]; r->cp[i] = cand; r->cc[i] = cq; r->fl[i] |= FL_SCRIPT; idx[i] = -1; }
+      }
+    }
+    w0 = w1 + 1;
+  }
+  /* bez razmaka na krajevima (nizovi ostaju poravnati sa znakovima) */
+  a = 0; b = n;
+  while (a < b && r->cp[a] == ' ') a++;
+  while (b > a && r->cp[b - 1] == ' ') b--;
+  tcap = (size_t)(b - a) * 8 + 1;
+  for (i = a; i < b; i++) if (idx[i] >= 0) tcap += strlen(dict[idx[i]]);
+  text = (char*)malloc(tcap);
+  if (!text) goto fail;
+  for (i = a; i < b; i++) {
+    if (idx[i] >= 0) { size_t l = strlen(dict[idx[i]]); memcpy(text + len, dict[idx[i]], l); len += l; }
+    else len += put_utf8(text + len, r->cp[i]);
+  }
+  text[len] = 0;
+  if (a) {
+    size_t keep = (size_t)(b - a);
+    memmove(r->step, r->step + a, sizeof(int) * keep); memmove(r->cc, r->cc + a, sizeof(float) * keep); memmove(r->cp, r->cp + a, sizeof(uint32_t) * keep);
+    memmove(r->acp, r->acp + a, sizeof(uint32_t) * keep); memmove(r->aq, r->aq + a, sizeof(float) * keep); memmove(r->fl, r->fl + a, keep);
+  }
+  r->text = text; r->n = b - a; r->T = (int)T; r->conf = sum_n ? (float)(sum / sum_n) : 0;
+  free(idx); free(fix_lat); free(fix_cyr); free(fix_lat_q); free(fix_cyr_q);
+  return 1;
+fail:
+  free(idx); free(fix_lat); free(fix_cyr); free(fix_lat_q); free(fix_cyr_q); free(text); reading_free(r); return 0;
+}
+static void count_cps(const uint32_t* cp, int n, int* letters, int* cyr) {
+  int i; *letters = 0; *cyr = 0;
+  for (i = 0; i < n; i++) { if (is_letter(cp[i])) (*letters)++; if (is_cyr(cp[i])) (*cyr)++; }
+}
+
+/* ---------- izlazni znakovi jednog mesta ---------- */
+typedef struct { uint32_t cp; float q; uint32_t acp; float aq; uint8_t fl; } OC;
+typedef struct { OC* v; int n, cap; } OCL;
+static int ocl_push(OCL* l, uint32_t cp, float q, uint32_t acp, float aq, uint8_t fl) {
+  if (l->n == l->cap) { int nc = l->cap ? l->cap * 2 : 64; OC* nv = (OC*)realloc(l->v, sizeof(OC) * (size_t)nc); if (!nv) return 0; l->v = nv; l->cap = nc; }
+  l->v[l->n].cp = cp; l->v[l->n].q = q; l->v[l->n].acp = acp; l->v[l->n].aq = aq; l->v[l->n].fl = fl; l->n++; return 1;
+}
+static int ocl_from_reading(OCL* l, const Reading* r) {
+  int i; for (i = 0; i < r->n; i++) if (!ocl_push(l, r->cp[i], r->cc[i], r->acp[i], r->aq[i], r->fl[i])) return 0;
+  return 1;
 }
 
 /* ---------- mesovit red: spajanje dva citanja znak po znak ----------
@@ -371,24 +525,18 @@ static int decode(const float* p, size_t T, size_t K, const char* const* dict, R
  * pa se znaci dva citanja mogu poravnati po koraku:
  *  - znak koji vide oba modela ostaje; znak koji vidi samo jedan uzima se ako je pouzdan;
  *  - gde vide razlicito (slicna slova dva pisma), odlucuje pismo cele reci: zbir pouzdanosti cirilicnih slova
- *    prema zbiru latinicnih; kod izjednacenog ishoda vazi pismo pouzdanijeg citanja celog reda. */
-typedef struct { uint32_t cp; const char* p; int len, t; float q; } Ch;
-static int chars_of(const Reading* r, Ch* out, int max) {
-  const char* s = r->text; int n = 0;
-  while (*s) { const char* st = s; uint32_t c = utf8_next(&s); if (n == max || n >= r->n) return -1; out[n].cp = c; out[n].p = st; out[n].len = (int)(s - st); out[n].t = r->step[n]; out[n].q = r->cc[n]; n++; }
-  return n;
-}
-/* Slova koja izgledaju isto u oba pisma (A/А, e/е, P/Р ...). */
-static const uint32_t TWIN_LAT[] = { 'A','B','C','E','H','K','M','O','P','T','X','a','c','e','o','p','x','y','J','j', 0 };
-static const uint32_t TWIN_CYR[] = { 0x410,0x412,0x421,0x415,0x41D,0x41A,0x41C,0x41E,0x420,0x422,0x425,0x430,0x441,0x435,0x43E,0x440,0x445,0x443,0x408,0x458, 0 };
-static uint32_t twin_to_cyr(uint32_t c) { int i; for (i = 0; TWIN_LAT[i]; i++) if (TWIN_LAT[i] == c) return TWIN_CYR[i]; return 0; }
-static uint32_t twin_to_lat(uint32_t c) { int i; for (i = 0; TWIN_CYR[i]; i++) if (TWIN_CYR[i] == c) return TWIN_LAT[i]; return 0; }
-static size_t put_utf8(char* o, uint32_t c) {
-  if (c < 0x80) { o[0] = (char)c; return 1; }
-  if (c < 0x800) { o[0] = (char)(0xC0 | (c >> 6)); o[1] = (char)(0x80 | (c & 0x3F)); return 2; }
-  o[0] = (char)(0xE0 | (c >> 12)); o[1] = (char)(0x80 | ((c >> 6) & 0x3F)); o[2] = (char)(0x80 | (c & 0x3F)); return 3;
-}
+ *    prema zbiru latinicnih; kod izjednacenog ishoda vazi pismo pouzdanijeg citanja celog reda.
+ * Deo reda izmedju dva razmaka je "komad"; za svaki se pamti pismo i polozaj (koraci), da bi komadi drugog pisma
+ * mogli da se procitaju ponovo, sami (vidi reread_segments). */
+typedef struct { uint32_t cp; int t; float q; uint32_t acp; float aq; uint8_t fl; } Ch;
+enum { TK_NONE = 0, TK_LAT = 1, TK_CYR = 2, TK_MIXED = 3 };
+typedef struct { int o0, o1, t0, t1, kind, letters; } Tok;
 #define ONLY_ONE_MIN 0.5f   /* znak koji vidi samo jedan model */
+static int chars_of(const Reading* r, Ch* out, int max) {
+  int i; if (r->n > max) return -1;
+  for (i = 0; i < r->n; i++) { out[i].cp = r->cp[i]; out[i].t = r->step[i]; out[i].q = r->cc[i]; out[i].acp = r->acp[i]; out[i].aq = r->aq[i]; out[i].fl = r->fl[i]; }
+  return r->n;
+}
 /* Dokazi pisma jedne reci [w0,w1): cirilicna slova bez latinicnog dvojnika prema latinicnim bez cirilicnog. */
 static void word_evidence(const Ch** sl, const Ch** sc, const char* kind, int w0, int w1, double* ev_cyr, double* ev_lat, int* letters) {
   int k; *ev_cyr = *ev_lat = 0; *letters = 0;
@@ -401,16 +549,18 @@ static void word_evidence(const Ch** sl, const Ch** sc, const char* kind, int w0
     else if (!l && c && is_letter(c->cp) && !is_cyr(c->cp) && !twin_to_cyr(c->cp)) *ev_lat += c->q;
   }
 }
-static char* merge_chars(const Reading* cyr, const Reading* lat, float* conf, int* n_cyr, int* n_lat) {
-  enum { MAXC = 400 }; Ch* lc; Ch* cc; int nl, nc, i = 0, j = 0, ns = 0, k, w0; const Ch** sl; const Ch** sc; char* kind; char* out = NULL; size_t len = 0; double sum = 0, line_c = 0, line_l = 0; int emitted = 0;
-  int line_cyr;
-  *n_cyr = *n_lat = 0;
-  if (cyr->T != lat->T) return NULL;
+/* Vraca 1 uspeh, 0 nema memorije, -1 citanja se ne mogu spojiti. out: znakovi; toks: komadi; line_cyr: pismo reda. */
+static int merge_chars(const Reading* cyr, const Reading* lat, OCL* out, Tok** toks, int* n_toks, int* line_cyr_out) {
+  enum { MAXC = 400 }; Ch* lc; Ch* cc; int nl, nc, i = 0, j = 0, ns = 0, k, w0, ret = 0; const Ch** sl; const Ch** sc; char* kind; double line_c = 0, line_l = 0;
+  int line_cyr; Tok* tk = NULL; int nt = 0; Tok cur;
+  *toks = NULL; *n_toks = 0;
+  if (cyr->T != lat->T) return -1;
   lc = (Ch*)malloc(sizeof(Ch) * MAXC); cc = (Ch*)malloc(sizeof(Ch) * MAXC);
   sl = (const Ch**)calloc(MAXC * 2, sizeof(Ch*)); sc = (const Ch**)calloc(MAXC * 2, sizeof(Ch*)); kind = (char*)calloc(MAXC * 2 + 1, 1);
-  if (!lc || !cc || !sl || !sc || !kind) goto done;
+  tk = (Tok*)malloc(sizeof(Tok) * (MAXC * 2 + 1));
+  if (!lc || !cc || !sl || !sc || !kind || !tk) goto done;
   nl = chars_of(lat, lc, MAXC); nc = chars_of(cyr, cc, MAXC);
-  if (nl < 0 || nc < 0) goto done;
+  if (nl < 0 || nc < 0) { ret = -1; goto done; }
   /* poravnanje po koraku (isti znak u dva citanja je najvise jedan korak razmaknut) */
   while (i < nl || j < nc) {
     if (i < nl && j < nc && abs(lc[i].t - cc[j].t) <= 1) {
@@ -442,50 +592,164 @@ static char* merge_chars(const Reading* cyr, const Reading* lat, float* conf, in
     word_evidence(sl, sc, kind, w0, w1, &ec, &el, &letters); line_c += ec; line_l += el; w0 = w1 + 1;
   }
   line_cyr = (line_c > 0 || line_l > 0) ? line_c > line_l : cyr->conf > lat->conf;
-  out = (char*)malloc((strlen(cyr->text) + strlen(lat->text)) * 2 + 8);
-  if (!out) goto done;
+  *line_cyr_out = line_cyr;
+  cur.o0 = out->n; cur.o1 = out->n; cur.t0 = -1; cur.t1 = -1; cur.kind = TK_NONE; cur.letters = 0;
   for (w0 = 0; w0 <= ns; ) {
-    int w1 = w0, word_cyr, letters; double ec, el;
+    int w1 = w0, word_cyr, letters, emitted_letters = 0; double ec, el;
     while (w1 < ns && !kind[w1]) w1++;
     word_evidence(sl, sc, kind, w0, w1, &ec, &el, &letters);
     word_cyr = (ec > 0 || el > 0) ? ec > el : line_cyr; /* rec samo od slova-dvojnika prati pismo reda */
     for (k = w0; k <= w1 && k < ns; k++) {
-      const Ch* l = sl[k]; const Ch* c = sc[k]; uint32_t cp = 0; float q = 0;
+      const Ch* l = sl[k]; const Ch* c = sc[k]; const Ch* src = NULL; uint32_t cp = 0; float q = 0; int t = l ? l->t : c ? c->t : -1;
       if (kind[k] == 'x') continue;
-      if (kind[k] == 's') { out[len++] = ' '; continue; }
+      if (kind[k] == 's') {
+        if (cur.o1 > cur.o0) { tk[nt++] = cur; }
+        if (!ocl_push(out, ' ', 1.0f, 0, 0, 0)) goto done;
+        cur.o0 = out->n; cur.o1 = out->n; cur.t0 = -1; cur.t1 = -1; cur.kind = TK_NONE; cur.letters = 0;
+        continue;
+      }
       if (kind[k] == 'p') { /* brojevi i znaci: isti u oba pisma */
         const Ch* pick = l && c ? (l->q >= c->q ? l : c) : l ? l : c;
-        if (pick && ((l && c) || pick->q >= ONLY_ONE_MIN)) { cp = pick->cp; q = pick->q; }
+        if (pick && ((l && c) || pick->q >= ONLY_ONE_MIN)) { cp = pick->cp; q = pick->q; src = pick; }
       } else if (word_cyr) {
-        if (c) { if (l || c->q >= ONLY_ONE_MIN) { cp = c->cp; q = c->q; } }
+        /* cirilicno slovo bez latinicnog dvojnika latinicni model i ne moze da vidi: ne trazi se njegova potvrda */
+        if (c) { if (l || c->q >= ONLY_ONE_MIN || (is_cyr(c->cp) && !twin_to_lat(c->cp))) { cp = c->cp; q = c->q; src = c; } }
         if (cp && twin_to_cyr(cp)) cp = twin_to_cyr(cp); /* rec ne ostaje mesana: dvojnik postaje cirilicno slovo */
       } else {
         if (l && c) {
           /* slovo sa dijakritikom poznaje samo latinicni model */
-          if (is_cyr(c->cp) || l->cp >= 0x80 || l->q >= c->q) { cp = l->cp; q = l->q; } else { cp = c->cp; q = c->q; }
+          if (is_cyr(c->cp) || l->cp >= 0x80 || l->q >= c->q) { cp = l->cp; q = l->q; src = l; } else { cp = c->cp; q = c->q; src = c; }
         }
-        else if (l) { if (l->q >= ONLY_ONE_MIN) { cp = l->cp; q = l->q; } }
-        else if (c) { if (is_cyr(c->cp)) { if (twin_to_lat(c->cp) && c->q >= ONLY_ONE_MIN) { cp = twin_to_lat(c->cp); q = c->q; } } else if (c->q >= ONLY_ONE_MIN) { cp = c->cp; q = c->q; } }
+        else if (l) { if (l->q >= ONLY_ONE_MIN || (l->cp >= 0x80 && is_letter(l->cp))) { cp = l->cp; q = l->q; src = l; } }
+        else if (c) { if (is_cyr(c->cp)) { if (twin_to_lat(c->cp) && c->q >= ONLY_ONE_MIN) { cp = twin_to_lat(c->cp); q = c->q; src = c; } } else if (c->q >= ONLY_ONE_MIN) { cp = c->cp; q = c->q; src = c; } }
       }
       if (!cp) continue;
-      len += put_utf8(out + len, cp); sum += q; emitted++;
-      if (is_cyr(cp)) (*n_cyr)++; else if (is_letter(cp)) (*n_lat)++;
+      /* drugi kandidat se prenosi samo ako je znak ostao onakav kakvim ga je model procitao */
+      if (!ocl_push(out, cp, q, src && src->cp == cp ? src->acp : 0, src && src->cp == cp ? src->aq : 0, src && src->cp == cp ? src->fl : 0)) goto done;
+      cur.o1 = out->n; if (cur.t0 < 0 || t < cur.t0) cur.t0 = t; if (t > cur.t1) cur.t1 = t;
+      if (is_letter(cp)) { emitted_letters++; cur.letters++; }
+    }
+    if (letters > 0 || emitted_letters > 0) {
+      int wk = (ec > 0 && el > 0) ? TK_MIXED : (ec > 0 || el > 0) ? (word_cyr ? TK_CYR : TK_LAT) : TK_NONE; /* rec od samih dvojnika ne odredjuje pismo komada */
+      if (wk != TK_NONE) cur.kind = cur.kind == TK_NONE || cur.kind == wk ? wk : TK_MIXED;
     }
     w0 = w1 + 1;
   }
-  /* bez razmaka na krajevima i bez dvostrukih */
-  { size_t r = 0, wpos = 0; int prev_space = 1; for (r = 0; r < len; r++) { if (out[r] == ' ') { if (prev_space) continue; prev_space = 1; } else prev_space = 0; out[wpos++] = out[r]; } while (wpos && out[wpos - 1] == ' ') wpos--; out[wpos] = 0; }
-  *conf = emitted ? (float)(sum / emitted) : 0;
+  if (cur.o1 > cur.o0) tk[nt++] = cur;
+  *toks = tk; *n_toks = nt; tk = NULL; ret = 1;
 done:
-  free(lc); free(cc); free((void*)sl); free((void*)sc); free(kind);
-  return out;
+  free(lc); free(cc); free((void*)sl); free((void*)sc); free(kind); free(tk);
+  return ret;
 }
-static char* dup_str(const char* s) { size_t n = strlen(s) + 1; char* d = (char*)malloc(n); if (d) memcpy(d, s, n); return d; }
+
+/* Slova-dvojnici u reci prate pismo te reci: rec sa cirilicnim slovima (bez latinicnih koja nemaju dvojnika) dobija
+ * cirilicne dvojnike i obrnuto; rec od samih dvojnika prati `prefer_cyr`. Menja se samo pismo vizuelno istog slova. */
+static void normalize_twins(OC* v, int n, int prefer_cyr) {
+  int w0 = 0, i;
+  while (w0 < n) {
+    int w1 = w0, ec = 0, el = 0, to_cyr;
+    while (w1 < n && is_letter(v[w1].cp)) { uint32_t c = v[w1].cp; if (is_cyr(c)) { if (!twin_to_lat(c)) ec++; } else if (!twin_to_cyr(c)) el++; w1++; }
+    if (w1 > w0 && !(ec > 0 && el > 0)) {
+      to_cyr = ec > 0 ? 1 : el > 0 ? 0 : prefer_cyr;
+      for (i = w0; i < w1; i++) { uint32_t t = to_cyr ? twin_to_cyr(v[i].cp) : twin_to_lat(v[i].cp); if (t) v[i].cp = t; }
+    }
+    w0 = w1 > w0 ? w1 : w0 + 1;
+  }
+}
+
+/* Ulaz modela za citanje iz dela reda [x0,x1) (rec_buf: RGB 0..255, visina REC_H, sirina rwid). Preuzak deo se dopunjava
+ * ponavljanjem poslednje kolone. Za ceo red daje isto sto i ranija priprema. */
+static void rec_prepare(const float* rec_buf, int rwid, int x0, int x1, float* rec_in, int* out_w) {
+  int w = x1 - x0, W = w < REC_MIN_W ? REC_MIN_W : w, c, y, x; size_t n = (size_t)W * REC_H;
+  for (c = 0; c < 3; c++) for (y = 0; y < REC_H; y++) for (x = 0; x < W; x++) {
+    int sx = x0 + (x < w ? x : w - 1);
+    rec_in[(size_t)c * n + (size_t)y * (size_t)W + (size_t)x] = (rec_buf[((size_t)y * (size_t)rwid + (size_t)sx) * 3 + (size_t)(2 - c)] / 255.0f - 0.5f) / 0.5f;
+  }
+  *out_w = W;
+}
+static int read_line(MadOcr* h, int which, float* in, int rw, int boost, Reading* r) {
+  OrtValue* ov = NULL; float* o = NULL; int64_t d[4] = { 0 }; size_t nd = 0; int code, ok;
+  size_t K = which == 1 ? MADOCR_DICT_LATIN_N : MADOCR_DICT_CYRILLIC_N;
+  memset(r, 0, sizeof *r);
+  code = infer(h, which, in, REC_H, rw, &ov, &o, d, &nd);
+  if (code != MADOCR_OK) return code;
+  if (nd != 3 || d[1] <= 0 || (size_t)d[2] != K) { h->g->ReleaseValue(ov); snprintf(h->err, sizeof h->err, "model za citanje i spisak znakova se ne slazu"); return MADOCR_ERR_RUNTIME; }
+  ok = decode(o, (size_t)d[1], K, which == 1 ? MADOCR_DICT_LATIN : MADOCR_DICT_CYRILLIC, h->di[which], boost, r);
+  h->g->ReleaseValue(ov);
+  if (!ok) { snprintf(h->err, sizeof h->err, "nema memorije"); return MADOCR_ERR_MEMORY; }
+  return MADOCR_OK;
+}
+static int check_stop(MadOcr* h, double deadline) {
+  if (atomic_load(&h->cancel)) return MADOCR_ERR_CANCELLED;
+  if (deadline > 0 && now_ms() > deadline) { snprintf(h->err, sizeof h->err, "isteklo vreme obrade"); return MADOCR_ERR_TIMEOUT; }
+  return MADOCR_OK;
+}
+
+/* ---------- ponovno citanje komada drugog pisma ----------
+ * Model koji cita red pretezno drugog pisma gubi slova (npr. latinicno "Nenad Ć." usred cirilicnog reda). Komadi reda
+ * koji nisu pisma reda citaju se zato jos jednom, iseceni i sami, modelom svog pisma; komad sa dokazima oba pisma cita
+ * se sa oba modela. Novo citanje se prihvata samo ako je pouzdano i nema manje slova od spojenog; inace ostaje spojeno. */
+typedef struct { MadOcr* h; const float* rec_buf; float* seg_in; int rwid, T, boost; double deadline; int rereads; } Rr;
+static int reread_one(Rr* x, int which, int x0, int x1, Reading* r) {
+  int w; rec_prepare(x->rec_buf, x->rwid, x0, x1, x->seg_in, &w); x->rereads++;
+  return read_line(x->h, which, x->seg_in, w, x->boost, r);
+}
+static int reread_segments(Rr* x, int line_cyr, const Tok* tk, int nt, const OCL* in, OCL* out) {
+  int i = 0, pos = 0, k, other = line_cyr ? TK_LAT : TK_CYR, code;
+  while (i < nt) {
+    int a = i, b = i, both = 0, has = 0, x0, x1, merged_letters = 0, accepted = 0; double qs = 0; int qn = 0;
+    if (tk[i].kind == TK_MIXED) both = 1;
+    else if (tk[i].kind == other || tk[i].kind == TK_NONE) {
+      while (b < nt && (tk[b].kind == other || tk[b].kind == TK_NONE)) { if (tk[b].kind == other) has = 1; b++; }
+      b--;
+      if (!has) { i = b + 1; continue; }
+    } else { i++; continue; }
+    i = b + 1;
+    if (!both && a == 0 && b == nt - 1) continue;   /* ceo red: to citanje vec postoji */
+    if (x->rereads >= MAX_REREADS) continue;
+    /* granice komada: sredina razmaka prema susednim komadima */
+    x0 = a == 0 ? 0 : (int)(((tk[a - 1].t1 + tk[a].t0) / 2.0 + 0.5) * x->rwid / x->T);
+    x1 = b == nt - 1 ? x->rwid : (int)(((tk[b].t1 + tk[b + 1].t0) / 2.0 + 0.5) * x->rwid / x->T + 0.5);
+    if (x0 < 0) x0 = 0;
+    if (x1 > x->rwid) x1 = x->rwid;
+    if (x1 - x0 < 12) continue;
+    for (k = a; k <= b; k++) merged_letters += tk[k].letters;
+    for (k = tk[a].o0; k < tk[b].o1; k++) if (in->v[k].cp != ' ') { qs += in->v[k].q; qn++; }
+    if ((code = check_stop(x->h, x->deadline)) != MADOCR_OK) return code;
+    {
+      Reading r1, r2; const Reading* pick = NULL; int pick_cyr = 0, l1 = 0, c1 = 0, l2 = 0, c2 = 0;
+      memset(&r1, 0, sizeof r1); memset(&r2, 0, sizeof r2);
+      if (both) {
+        if ((code = reread_one(x, 1, x0, x1, &r1)) != MADOCR_OK) return code;
+        if ((code = reread_one(x, 2, x0, x1, &r2)) != MADOCR_OK) { reading_free(&r1); return code; }
+        count_cps(r1.cp, r1.n, &l1, &c1); count_cps(r2.cp, r2.n, &l2, &c2);
+        if (c2 > 0 && (l1 == 0 || r2.conf > r1.conf)) { pick = &r2; pick_cyr = 1; } else pick = &r1;
+        if (!(pick->n > 0 && pick->conf >= REREAD_MIN_CONF && (qn == 0 || pick->conf > (float)(qs / qn)) && (pick_cyr ? l2 : l1) >= merged_letters)) pick = NULL;
+      } else {
+        if ((code = reread_one(x, other == TK_LAT ? 1 : 2, x0, x1, &r1)) != MADOCR_OK) return code;
+        count_cps(r1.cp, r1.n, &l1, &c1); pick_cyr = other == TK_CYR;
+        if (r1.n > 0 && r1.conf >= REREAD_MIN_CONF && l1 >= merged_letters && (pick_cyr ? c1 > 0 : c1 == 0)) pick = &r1;
+      }
+      if (pick) {
+        int start;
+        for (k = pos; k < tk[a].o0; k++) if (!ocl_push(out, in->v[k].cp, in->v[k].q, in->v[k].acp, in->v[k].aq, in->v[k].fl)) { reading_free(&r1); reading_free(&r2); return MADOCR_ERR_MEMORY; }
+        start = out->n;
+        if (!ocl_from_reading(out, pick)) { reading_free(&r1); reading_free(&r2); return MADOCR_ERR_MEMORY; }
+        normalize_twins(out->v + start, out->n - start, pick_cyr);
+        pos = tk[b].o1; accepted = 1;
+      }
+      reading_free(&r1); reading_free(&r2);
+    }
+    (void)accepted;
+  }
+  for (k = pos; k < in->n; k++) if (!ocl_push(out, in->v[k].cp, in->v[k].q, in->v[k].acp, in->v[k].aq, in->v[k].fl)) return MADOCR_ERR_MEMORY;
+  return MADOCR_OK;
+}
 
 /* ---------- rezultat ---------- */
 void madocr_result_free(MadOcrResult* r) {
   int i; if (!r) return;
-  for (i = 0; i < r->count; i++) { free(r->items[i].text); free(r->items[i].alt); }
+  for (i = 0; i < r->count; i++) { free(r->items[i].text); free(r->items[i].alt); free(r->items[i].unc); }
   free(r->items); free(r);
 }
 static int cmp_float(const void* a, const void* b) { float x = *(const float*)a, y = *(const float*)b; return x < y ? -1 : x > y; }
@@ -500,6 +764,7 @@ static int cmp_item_row(const void* a, const void* b) {
   if (x->x != y->x) return x->x < y->x ? -1 : 1;
   return x->y < y->y ? -1 : x->y > y->y;
 }
+static void item_clear(MadOcrItem* it) { free(it->text); free(it->alt); free(it->unc); it->text = NULL; it->alt = NULL; it->unc = NULL; it->unc_count = 0; }
 /* Isto mesto procitano dva puta: ostaje pouzdanije citanje. */
 static int dedupe(MadOcrItem* it, int n) {
   int i, j, removed = 0;
@@ -511,7 +776,7 @@ static int dedupe(MadOcrItem* it, int n) {
     if (ix <= 0 || iy <= 0) continue;
     inter = ix * iy; small = fminf(it[i].w * it[i].h, it[j].w * it[j].h);
     if (small <= 0 || inter < 0.8f * small) continue;
-    if (it[i].conf < it[j].conf || (it[i].conf == it[j].conf && i > j)) { free(it[i].text); free(it[i].alt); it[i].text = NULL; it[i].alt = NULL; removed++; break; }
+    if (it[i].conf < it[j].conf || (it[i].conf == it[j].conf && i > j)) { item_clear(&it[i]); removed++; break; }
   }
   if (removed) { for (i = 0, j = 0; i < n; i++) if (it[i].text) it[j++] = it[i]; }
   return removed;
@@ -533,22 +798,129 @@ static void order_items(MadOcrItem* it, int n) {
   qsort(it, (size_t)n, sizeof(MadOcrItem), cmp_item_row);
 }
 
-static int read_line(MadOcr* h, int which, float* in, int rw, Reading* r) {
-  OrtValue* ov = NULL; float* o = NULL; int64_t d[4] = { 0 }; size_t nd = 0; int code = infer(h, which, in, REC_H, rw, &ov, &o, d, &nd), ok;
-  size_t K = which == 1 ? MADOCR_DICT_LATIN_N : MADOCR_DICT_CYRILLIC_N;
-  r->text = NULL; r->step = NULL;
-  if (code != MADOCR_OK) return code;
-  if (nd != 3 || d[1] <= 0 || (size_t)d[2] != K) { h->g->ReleaseValue(ov); snprintf(h->err, sizeof h->err, "model za citanje i spisak znakova se ne slazu"); return MADOCR_ERR_RUNTIME; }
-  ok = decode(o, (size_t)d[1], K, which == 1 ? MADOCR_DICT_LATIN : MADOCR_DICT_CYRILLIC, r);
-  h->g->ReleaseValue(ov);
-  if (!ok) { snprintf(h->err, sizeof h->err, "nema memorije"); return MADOCR_ERR_MEMORY; }
+/* ---------- detekcija ---------- */
+/* Slika (pogled) -> smanjenje -> model detekcije -> okviri. band > 0: model se pokrece po vodoravnim trakama te visine
+ * (sa preklapanjem), pa najveca potrosnja memorije zavisi od visine trake, a ne od cele slike. */
+static int detect(MadOcr* h, const Src* v, int max_side, int band, Box** boxes, int* nb, int* prw, int* prh, int* bands) {
+  static const float mean[3] = { 0.485f, 0.456f, 0.406f }, sd[3] = { 0.229f, 0.224f, 0.225f };
+  double k; int rw, rh, code = MADOCR_OK, c, ok; float* buf = NULL; float* det_in = NULL; float* prob = NULL; float* bandbuf = NULL; size_t n, p;
+  *boxes = NULL; *nb = 0; *bands = 1;
+  k = (double)max_side / (double)(v->w > v->h ? v->w : v->h); if (k > 1.0) k = 1.0;
+  rw = (int)lrint(v->w * k / 32.0) * 32; if (rw < 32) rw = 32;
+  rh = (int)lrint(v->h * k / 32.0) * 32; if (rh < 32) rh = 32;
+  *prw = rw; *prh = rh; n = (size_t)rw * (size_t)rh;
+  buf = (float*)malloc(sizeof(float) * n * 3); det_in = (float*)malloc(sizeof(float) * n * 3);
+  if (!buf || !det_in || !resample(v, rw, rh, buf)) { snprintf(h->err, sizeof h->err, "nema memorije"); code = MADOCR_ERR_MEMORY; goto done; }
+  for (c = 0; c < 3; c++) for (p = 0; p < n; p++) det_in[(size_t)c * n + p] = (buf[p * 3 + (size_t)(2 - c)] / 255.0f - mean[c]) / sd[c]; /* redosled B,G,R */
+  free(buf); buf = NULL;
+  if (band > 0 && rh > band + DET_BAND_OVERLAP) {
+    int y0 = 0, filled = 0, nbands = 0; size_t bn = (size_t)rw * (size_t)band;
+    prob = (float*)malloc(sizeof(float) * n); bandbuf = (float*)malloc(sizeof(float) * bn * 3);
+    if (!prob || !bandbuf) { snprintf(h->err, sizeof h->err, "nema memorije"); code = MADOCR_ERR_MEMORY; goto done; }
+    for (;;) {
+      OrtValue* ov = NULL; float* o = NULL; int64_t d[4] = { 0 }; size_t nd = 0; int last, keep_end;
+      if (y0 + band > rh) y0 = rh - band;
+      last = y0 + band >= rh; keep_end = last ? rh : y0 + band - DET_BAND_OVERLAP / 2;
+      for (c = 0; c < 3; c++) memcpy(bandbuf + (size_t)c * bn, det_in + (size_t)c * n + (size_t)y0 * (size_t)rw, sizeof(float) * bn);
+      code = infer(h, 0, bandbuf, band, rw, &ov, &o, d, &nd);
+      if (code != MADOCR_OK) goto done;
+      if (nd != 4 || d[2] != band || d[3] != rw) { h->g->ReleaseValue(ov); snprintf(h->err, sizeof h->err, "neocekivan izlaz detekcije"); code = MADOCR_ERR_RUNTIME; goto done; }
+      memcpy(prob + (size_t)filled * (size_t)rw, o + (size_t)(filled - y0) * (size_t)rw, sizeof(float) * (size_t)(keep_end - filled) * (size_t)rw);
+      h->g->ReleaseValue(ov); filled = keep_end; nbands++;
+      if (last) break;
+      y0 += band - DET_BAND_OVERLAP;
+    }
+    free(det_in); det_in = NULL; free(bandbuf); bandbuf = NULL; *bands = nbands;
+    ok = find_boxes(prob, rw, rh, (double)v->w / rw, (double)v->h / rh, boxes, nb);
+  } else {
+    OrtValue* ov = NULL; float* o = NULL; int64_t d[4] = { 0 }; size_t nd = 0;
+    code = infer(h, 0, det_in, rh, rw, &ov, &o, d, &nd);
+    free(det_in); det_in = NULL;
+    if (code != MADOCR_OK) goto done;
+    if (nd != 4 || d[2] != rh || d[3] != rw) { h->g->ReleaseValue(ov); snprintf(h->err, sizeof h->err, "neocekivan izlaz detekcije"); code = MADOCR_ERR_RUNTIME; goto done; }
+    ok = find_boxes(o, rw, rh, (double)v->w / rw, (double)v->h / rh, boxes, nb);
+    h->g->ReleaseValue(ov);
+  }
+  if (!ok) { snprintf(h->err, sizeof h->err, "nema memorije"); code = MADOCR_ERR_MEMORY; }
+done:
+  free(buf); free(det_in); free(prob); free(bandbuf);
+  return code;
+}
+
+/* Isecanje okvira i svodjenje na visinu modela za citanje. Vraca 1 spremno, 0 okvir se preskace, -1 nema memorije. */
+static int prep_box(const Src* v, const Box* b, uint8_t** crop, size_t* crop_cap, float* rec_buf, int* rwid) {
+  int W = (int)lrint(b->u1 - b->u0), H = (int)lrint(b->v1 - b->v0); Src cs; size_t need;
+  if (W < 2) W = 2;
+  if (H < 2) H = 2;
+  if ((double)H > 1.5 * (double)W) return 0;
+  if ((long long)W * (long long)H > MAX_CROP_PIXELS) return 0;
+  need = (size_t)W * (size_t)H * 3;
+  if (need > *crop_cap) { uint8_t* nc = (uint8_t*)realloc(*crop, need); if (!nc) return -1; *crop = nc; *crop_cap = need; }
+  crop_box(v, b, W, H, *crop);
+  *rwid = (int)ceil(48.0 * (double)W / (double)H); if (*rwid < REC_MIN_W) *rwid = REC_MIN_W; if (*rwid > REC_MAX_W) *rwid = REC_MAX_W;
+  memset(&cs, 0, sizeof cs); cs.d = *crop; cs.w = W; cs.h = H; cs.bw = W; cs.bh = H; cs.stride = W * 3; cs.fmt = MADOCR_PIXEL_RGB;
+  return resample(&cs, *rwid, REC_H, rec_buf) ? 1 : -1;
+}
+
+/* ---------- orijentacija ----------
+ * Polozen racun (90/270): vecina nadjenih mesta je uspravna. Naopak racun (180): nekoliko redova se procita i u
+ * obrnutom polozaju; ako je obrnuto citanje jasno pouzdanije, slika je naopako. Koriste se isti modeli. */
+static float read_score(const Reading* r) { int i, k = 0; for (i = 0; i < r->n; i++) if (r->cp[i] != ' ') k++; return k >= 2 ? r->conf : 0; }
+static int upside_down(MadOcr* h, const Src* v, const Box* boxes, int nb, uint8_t** crop, size_t* crop_cap, float* rec_buf, float* rec_in, double deadline, int boost, int* flip, float* s_norm, float* s_flip) {
+  int cand[64], nc = 0, i, used = 0, code; double sn = 0, sf = 0;
+  *flip = 0; *s_norm = 0; *s_flip = 0;
+  for (i = 0; i < nb && nc < 64; i++) { double W = boxes[i].u1 - boxes[i].u0, H = boxes[i].v1 - boxes[i].v0; if (H > 0 && W / H >= 3.0 && W / H <= 20.0) cand[nc++] = i; }
+  if (nc < 2) return MADOCR_OK;
+  for (i = 0; i < ORIENT_SAMPLES; i++) {
+    int bi = cand[(int)((i + 0.5) * nc / ORIENT_SAMPLES)], rwid, w, pass, r; float best[2] = { 0, 0 }; size_t n, p;
+    if (i > 0 && bi == cand[(int)((i - 0.5) * nc / ORIENT_SAMPLES)]) continue;
+    if ((code = check_stop(h, deadline)) != MADOCR_OK) return code;
+    r = prep_box(v, &boxes[bi], crop, crop_cap, rec_buf, &rwid);
+    if (r < 0) { snprintf(h->err, sizeof h->err, "nema memorije"); return MADOCR_ERR_MEMORY; }
+    if (r == 0) continue;
+    rec_prepare(rec_buf, rwid, 0, rwid, rec_in, &w); n = (size_t)w * REC_H;
+    for (pass = 0; pass < 2; pass++) {
+      int which;
+      if (pass == 1) { int c; for (c = 0; c < 3; c++) { float* pl = rec_in + (size_t)c * n; for (p = 0; p < n / 2; p++) { float t = pl[p]; pl[p] = pl[n - 1 - p]; pl[n - 1 - p] = t; } } }
+      for (which = 1; which <= 2; which++) {
+        Reading rd; float s;
+        if ((code = read_line(h, which, rec_in, w, boost, &rd)) != MADOCR_OK) return code;
+        s = read_score(&rd); if (s > best[pass]) best[pass] = s;
+        reading_free(&rd);
+      }
+    }
+    sn += best[0]; sf += best[1]; used++;
+  }
+  *s_norm = (float)sn; *s_flip = (float)sf;
+  if (used >= 2 && sf > sn + ORIENT_MARGIN * used) *flip = 1;
   return MADOCR_OK;
 }
 
+static char* dup_str(const char* s) { size_t n = strlen(s) + 1; char* d = (char*)malloc(n); if (d) memcpy(d, s, n); return d; }
+/* Znakovi -> tekst (bez razmaka na krajevima i dvostrukih), pouzdanost i spisak nesigurnih znakova. */
+static int finish_text(const OCL* l, char** text, float* conf, MadOcrUnc** unc, int* n_unc, int* n_cyr, int* n_letters) {
+  char* t = (char*)malloc((size_t)l->n * 4 + 1); MadOcrUnc* u = (MadOcrUnc*)malloc(sizeof(MadOcrUnc) * MADOCR_MAX_UNC); size_t len = 0; int i, idx = 0, nu = 0, prev_space = 1, emitted = 0; double sum = 0;
+  *text = NULL; *unc = NULL; *n_unc = 0; *n_cyr = 0; *n_letters = 0; *conf = 0;
+  if (!t || !u) { free(t); free(u); return 0; }
+  for (i = 0; i < l->n; i++) {
+    const OC* c = &l->v[i];
+    if (c->cp == ' ') { if (prev_space) continue; prev_space = 1; t[len++] = ' '; idx++; continue; }
+    prev_space = 0; len += put_utf8(t + len, c->cp); sum += c->q; emitted++;
+    if (is_cyr(c->cp)) (*n_cyr)++;
+    if (is_letter(c->cp)) (*n_letters)++;
+    if (nu < MADOCR_MAX_UNC && (c->fl || (c->acp && c->acp != ' ' && c->aq >= UNC_RATIO * c->q))) { u[nu].index = idx; u[nu].alt = c->acp; u[nu].p = c->q; u[nu].alt_p = c->aq; u[nu].flags = c->fl; nu++; }
+    idx++;
+  }
+  while (len && t[len - 1] == ' ') len--;
+  t[len] = 0; *text = t; *conf = emitted ? (float)(sum / emitted) : 0;
+  if (nu) { *unc = u; *n_unc = nu; } else free(u);
+  return 1;
+}
+
 int madocr_run(MadOcr* h, const MadOcrImage* image, const MadOcrOptions* options, MadOcrResult** out) {
-  Src src; int max_side, timeout, scripts, rw, rh, code = MADOCR_OK, nb = 0, i, n_items = 0, n_wide = 0; double k, t0, t1, deadline, skew = 0, cs, sn;
-  float* buf = NULL; float* det_in = NULL; Box* boxes = NULL; MadOcrResult* res = NULL; MadOcrItem* items = NULL; uint8_t* crop = NULL; float* rec_buf = NULL; float* rec_in = NULL; float* angs = NULL;
-  size_t crop_cap = 0;
+  Src v; int max_side, timeout, scripts, band, orient, boost, reread, rw = 0, rh = 0, code = MADOCR_OK, nb = 0, i, n_items = 0, n_wide = 0, pass, tried90 = 0, tried180 = 0, bands = 1, rereads = 0;
+  double t0, t1, deadline, skew = 0, cs, sn; float s_norm = 0, s_flip = 0;
+  Box* boxes = NULL; MadOcrResult* res = NULL; MadOcrItem* items = NULL; uint8_t* crop = NULL; float* rec_buf = NULL; float* rec_in = NULL; float* seg_in = NULL; float* angs = NULL; size_t crop_cap = 0;
   if (out) *out = NULL;
   if (!h || !image || !out) return MADOCR_ERR_ARG;
   if (atomic_flag_test_and_set(&h->busy)) return MADOCR_ERR_BUSY;
@@ -556,39 +928,41 @@ int madocr_run(MadOcr* h, const MadOcrImage* image, const MadOcrOptions* options
   t0 = now_ms();
   max_side = options && options->max_side > 0 ? options->max_side : DEFAULT_MAX_SIDE;
   timeout = options ? options->timeout_ms : 0; scripts = options ? options->scripts : 0; deadline = timeout > 0 ? t0 + timeout : 0;
-  if (!image->data || image->width < 16 || image->height < 16 || image->format < 0 || image->format > 3 || image->stride < image->width * bytes_per_pixel(image->format) || max_side < 32 || max_side > 4096 || scripts < 0 || scripts > 2) {
+  band = options ? options->det_band : 0; orient = options ? options->orientation : 0; boost = !(options && options->rare_boost_off); reread = !(options && options->reread_off);
+  if (!image->data || image->width < 16 || image->height < 16 || image->format < 0 || image->format > 3 || image->stride < image->width * bytes_per_pixel(image->format) || max_side < 32 || max_side > 4096 || scripts < 0 || scripts > 2 || orient < 0 || orient > 1 || band < 0 || (band > 0 && (band < 320 || band > 4096 || band % 32 != 0))) {
     snprintf(h->err, sizeof h->err, "neispravna slika ili podesavanje"); code = MADOCR_ERR_ARG; goto done;
   }
   if ((long long)image->width * (long long)image->height > MAX_PIXELS) { snprintf(h->err, sizeof h->err, "slika je prevelika"); code = MADOCR_ERR_MEMORY; goto done;
   }
-  src.d = image->data; src.w = image->width; src.h = image->height; src.stride = image->stride; src.fmt = image->format;
+  memset(&v, 0, sizeof v); v.d = image->data; v.bw = image->width; v.bh = image->height; v.w = v.bw; v.h = v.bh; v.stride = image->stride; v.fmt = image->format; v.rot = 0;
+  rec_buf = (float*)malloc(sizeof(float) * REC_H * REC_MAX_W * 3); rec_in = (float*)malloc(sizeof(float) * REC_H * REC_MAX_W * 3); seg_in = (float*)malloc(sizeof(float) * REC_H * REC_MAX_W * 3);
+  if (!rec_buf || !rec_in || !seg_in) { snprintf(h->err, sizeof h->err, "nema memorije"); code = MADOCR_ERR_MEMORY; goto done; }
 
-  /* 1) detekcija */
-  k = (double)max_side / (double)(src.w > src.h ? src.w : src.h); if (k > 1.0) k = 1.0;
-  rw = (int)lrint(src.w * k / 32.0) * 32; if (rw < 32) rw = 32;
-  rh = (int)lrint(src.h * k / 32.0) * 32; if (rh < 32) rh = 32;
-  buf = (float*)malloc(sizeof(float) * (size_t)rw * (size_t)rh * 3); det_in = (float*)malloc(sizeof(float) * (size_t)rw * (size_t)rh * 3);
-  if (!buf || !det_in || !resample(&src, rw, rh, buf)) { snprintf(h->err, sizeof h->err, "nema memorije"); code = MADOCR_ERR_MEMORY; goto done; }
-  {
-    static const float mean[3] = { 0.485f, 0.456f, 0.406f }, sd[3] = { 0.229f, 0.224f, 0.225f }; size_t n = (size_t)rw * (size_t)rh, p; int c;
-    for (c = 0; c < 3; c++) for (p = 0; p < n; p++) det_in[(size_t)c * n + p] = (buf[p * 3 + (size_t)(2 - c)] / 255.0f - mean[c]) / sd[c]; /* redosled B,G,R */
-  }
-  free(buf); buf = NULL;
-  {
-    OrtValue* ov = NULL; float* o = NULL; int64_t d[4] = { 0 }; size_t nd = 0; int ok;
-    code = infer(h, 0, det_in, rh, rw, &ov, &o, d, &nd);
-    free(det_in); det_in = NULL;
-    if (code != MADOCR_OK) goto done;
-    if (nd != 4 || d[2] != rh || d[3] != rw) { h->g->ReleaseValue(ov); snprintf(h->err, sizeof h->err, "neocekivan izlaz detekcije"); code = MADOCR_ERR_RUNTIME; goto done; }
-    ok = find_boxes(o, rw, rh, (double)src.w / rw, (double)src.h / rh, &boxes, &nb);
-    h->g->ReleaseValue(ov);
-    if (!ok) { snprintf(h->err, sizeof h->err, "nema memorije"); code = MADOCR_ERR_MEMORY; goto done; }
+  /* 1) detekcija, uz proveru orijentacije (najvise tri prolaza: polozena slika, pa naopaka) */
+  for (pass = 0; pass < 3; pass++) {
+    free(boxes); boxes = NULL; nb = 0;
+    if ((code = check_stop(h, deadline)) != MADOCR_OK) goto done;
+    if ((code = detect(h, &v, max_side, band, &boxes, &nb, &rw, &rh, &bands)) != MADOCR_OK) goto done;
+    if (orient == 0) {
+      if (!tried90) {
+        int nv = 0, nh = 0;
+        tried90 = 1;
+        for (i = 0; i < nb; i++) { double W = boxes[i].u1 - boxes[i].u0, H = boxes[i].v1 - boxes[i].v0; if (H > 1.5 * W) nv++; else if (W > 1.5 * H) nh++; }
+        if (nv >= 3 && nv > 2 * nh) { v.rot = 1; v.w = v.bh; v.h = v.bw; continue; }
+      }
+      if (!tried180) {
+        int flip = 0;
+        tried180 = 1;
+        if ((code = upside_down(h, &v, boxes, nb, &crop, &crop_cap, rec_buf, rec_in, deadline, boost, &flip, &s_norm, &s_flip)) != MADOCR_OK) goto done;
+        if (flip) { v.rot = (v.rot + 2) & 3; continue; }
+      }
+    }
+    break;
   }
   t1 = now_ms();
   res = (MadOcrResult*)calloc(1, sizeof *res); items = (MadOcrItem*)calloc((size_t)(nb > 0 ? nb : 1), sizeof(MadOcrItem)); angs = (float*)malloc(sizeof(float) * (size_t)(nb > 0 ? nb : 1));
-  rec_buf = (float*)malloc(sizeof(float) * REC_H * REC_MAX_W * 3); rec_in = (float*)malloc(sizeof(float) * REC_H * REC_MAX_W * 3);
-  if (!res || !items || !angs || !rec_buf || !rec_in) { snprintf(h->err, sizeof h->err, "nema memorije"); code = MADOCR_ERR_MEMORY; goto done; }
-  res->boxes = nb; res->det_width = rw; res->det_height = rh; res->ms_det = t1 - t0;
+  if (!res || !items || !angs) { snprintf(h->err, sizeof h->err, "nema memorije"); code = MADOCR_ERR_MEMORY; goto done; }
+  res->boxes = nb; res->det_width = rw; res->det_height = rh; res->ms_det = t1 - t0; res->rotation = v.rot * 90; res->det_bands = bands; res->orient_normal = s_norm; res->orient_flipped = s_flip;
 
   /* nagib fotografije: tipican ugao sirokih redova */
   for (i = 0; i < nb; i++) if (boxes[i].u1 - boxes[i].u0 > 4 * (boxes[i].v1 - boxes[i].v0)) angs[n_wide++] = (float)boxes[i].ang;
@@ -597,68 +971,74 @@ int madocr_run(MadOcr* h, const MadOcrImage* image, const MadOcrOptions* options
 
   /* 2) citanje svakog okvira */
   for (i = 0; i < nb; i++) {
-    const Box* b = &boxes[i]; int W = (int)lrint(b->u1 - b->u0), H = (int)lrint(b->v1 - b->v0), rwid, c; Src cs_src; size_t need, n, p;
-    Reading lat = { 0 }, cyr = { 0 }; const Reading* win; const Reading* other; int script, lat_letters = 0, lat_cyr = 0, cyr_letters = 0, cyr_cyr = 0; char* text = NULL; char* alt = NULL; float conf, alt_conf = 0;
-    if (atomic_load(&h->cancel)) { code = MADOCR_ERR_CANCELLED; goto done; }
-    if (deadline > 0 && now_ms() > deadline) { snprintf(h->err, sizeof h->err, "isteklo vreme obrade"); code = MADOCR_ERR_TIMEOUT; goto done; }
-    if (W < 2) W = 2;
-    if (H < 2) H = 2;
-    if ((double)H > 1.5 * (double)W) continue;
-    if ((long long)W * (long long)H > MAX_CROP_PIXELS) continue;
-    need = (size_t)W * (size_t)H * 3;
-    if (need > crop_cap) { uint8_t* nc = (uint8_t*)realloc(crop, need); if (!nc) { snprintf(h->err, sizeof h->err, "nema memorije"); code = MADOCR_ERR_MEMORY; goto done; } crop = nc; crop_cap = need; }
-    crop_box(&src, b, W, H, crop);
-    rwid = (int)ceil(48.0 * (double)W / (double)H); if (rwid < REC_MIN_W) rwid = REC_MIN_W; if (rwid > REC_MAX_W) rwid = REC_MAX_W;
-    cs_src.d = crop; cs_src.w = W; cs_src.h = H; cs_src.stride = W * 3; cs_src.fmt = MADOCR_PIXEL_RGB;
-    if (!resample(&cs_src, rwid, REC_H, rec_buf)) { snprintf(h->err, sizeof h->err, "nema memorije"); code = MADOCR_ERR_MEMORY; goto done; }
-    n = (size_t)rwid * REC_H;
-    for (c = 0; c < 3; c++) for (p = 0; p < n; p++) rec_in[(size_t)c * n + p] = (rec_buf[p * 3 + (size_t)(2 - c)] / 255.0f - 0.5f) / 0.5f;
-    if (scripts != 2) { code = read_line(h, 1, rec_in, rwid, &lat); if (code != MADOCR_OK) goto done; }
-    if (scripts != 1) { code = read_line(h, 2, rec_in, rwid, &cyr); if (code != MADOCR_OK) { reading_free(&lat); goto done; } }
-    /* izbor citanja: red bez slova isti je u oba pisma (ostaje latinicno citanje); inace pobedjuje pouzdanije,
-       a cirilicno citanje mora sadrzati cirilicna slova da bi pobedilo */
+    const Box* b = &boxes[i]; int rwid = 0, w = 0, r, merged = 0, script, lat_letters = 0, lat_cyr = 0, cyr_letters = 0, cyr_cyr = 0, n_cyr = 0, n_letters = 0, n_unc = 0;
+    Reading lat, cyr; const Reading* win; const Reading* other; char* text = NULL; char* alt = NULL; float conf = 0, alt_conf = 0; OCL ol = { 0 }; MadOcrUnc* unc = NULL;
+    memset(&lat, 0, sizeof lat); memset(&cyr, 0, sizeof cyr);
+    if ((code = check_stop(h, deadline)) != MADOCR_OK) goto done;
+    r = prep_box(&v, b, &crop, &crop_cap, rec_buf, &rwid);
+    if (r < 0) { snprintf(h->err, sizeof h->err, "nema memorije"); code = MADOCR_ERR_MEMORY; goto done; }
+    if (r == 0) continue;
+    rec_prepare(rec_buf, rwid, 0, rwid, rec_in, &w);
+    if (scripts != 2) { code = read_line(h, 1, rec_in, w, boost, &lat); if (code != MADOCR_OK) goto done; }
+    if (scripts != 1) {
+      if ((code = check_stop(h, deadline)) != MADOCR_OK) { reading_free(&lat); goto done; }
+      code = read_line(h, 2, rec_in, w, boost, &cyr); if (code != MADOCR_OK) { reading_free(&lat); goto done; }
+    }
+    /* izbor citanja: red bez cirilicnih slova ostaje latinicno citanje; red u kome cirilicni model vidi cirilicu
+       spaja se znak po znak sa latinicnim citanjem, a komadi drugog pisma citaju se ponovo */
     if (scripts == 1) { win = &lat; other = NULL; script = MADOCR_SCRIPT_LATIN; }
     else if (scripts == 2) { win = &cyr; other = NULL; script = MADOCR_SCRIPT_CYRILLIC; }
     else {
-      count_letters(lat.text, &lat_letters, &lat_cyr); count_letters(cyr.text, &cyr_letters, &cyr_cyr);
+      count_cps(lat.cp, lat.n, &lat_letters, &lat_cyr); count_cps(cyr.cp, cyr.n, &cyr_letters, &cyr_cyr);
       if (cyr_letters == 0 || cyr_cyr == 0) { win = &lat; other = &cyr; script = MADOCR_SCRIPT_LATIN; }
       else if (lat_letters == 0) { win = &cyr; other = &lat; script = MADOCR_SCRIPT_CYRILLIC; }
       else if (cyr.conf > lat.conf) { win = &cyr; other = &lat; script = MADOCR_SCRIPT_CYRILLIC; }
       else { win = &lat; other = &cyr; script = MADOCR_SCRIPT_LATIN; }
-    }
-    conf = win->conf;
-    if (scripts == 0 && lat.text[0] && cyr.text[0] && cyr_cyr > 0 && lat_letters > 0) {
-      /* u redu ima cirilice, a i latinicni model vidi slova: spajanje znak po znak (mesovit red) */
-      float mconf = 0; int n_cyr = 0, n_lat = 0; text = merge_chars(&cyr, &lat, &mconf, &n_cyr, &n_lat);
-      if (text && !text[0]) { free(text); text = NULL; }
-      if (text) {
-        conf = mconf;
-        if (n_cyr == 0) { script = MADOCR_SCRIPT_LATIN; other = &cyr; } else { script = MADOCR_SCRIPT_CYRILLIC; other = &lat; }
+      if (cyr.n > 0 && cyr_cyr > 0 && lat.n > 0 && lat_letters > 0) {
+        Tok* tk = NULL; int nt = 0, line_cyr = 1, mr; OCL m = { 0 };
+        mr = merge_chars(&cyr, &lat, &m, &tk, &nt, &line_cyr);
+        if (mr == 0) { free(m.v); reading_free(&lat); reading_free(&cyr); snprintf(h->err, sizeof h->err, "nema memorije"); code = MADOCR_ERR_MEMORY; goto done; }
+        if (mr == 1 && m.n > 0) {
+          if (reread && nt > 1) {
+            Rr x; x.h = h; x.rec_buf = rec_buf; x.seg_in = seg_in; x.rwid = rwid; x.T = cyr.T; x.boost = boost; x.deadline = deadline; x.rereads = 0;
+            code = reread_segments(&x, line_cyr, tk, nt, &m, &ol); rereads += x.rereads;
+            if (code != MADOCR_OK) { free(tk); free(m.v); free(ol.v); reading_free(&lat); reading_free(&cyr); if (code == MADOCR_ERR_MEMORY) snprintf(h->err, sizeof h->err, "nema memorije"); goto done; }
+            free(m.v);
+          } else ol = m;
+          merged = 1;
+        } else free(m.v);
+        free(tk);
       }
     }
-    if (!text && (!win->text[0] || conf < MIN_CONF)) { reading_free(&lat); reading_free(&cyr); continue; }
-    if (text && conf < MIN_CONF) { free(text); reading_free(&lat); reading_free(&cyr); continue; }
-    if (!text) text = dup_str(win->text);
+    if (!merged) {
+      if (!ocl_from_reading(&ol, win)) { free(ol.v); reading_free(&lat); reading_free(&cyr); snprintf(h->err, sizeof h->err, "nema memorije"); code = MADOCR_ERR_MEMORY; goto done; }
+      if (scripts == 0) normalize_twins(ol.v, ol.n, win == &cyr);
+    }
+    if (!finish_text(&ol, &text, &conf, &unc, &n_unc, &n_cyr, &n_letters)) { free(ol.v); reading_free(&lat); reading_free(&cyr); snprintf(h->err, sizeof h->err, "nema memorije"); code = MADOCR_ERR_MEMORY; goto done; }
+    free(ol.v);
+    if (!merged) conf = win->conf;
+    else { if (n_cyr == 0) { script = MADOCR_SCRIPT_LATIN; other = &cyr; } else { script = MADOCR_SCRIPT_CYRILLIC; other = &lat; } }
+    if (!text[0] || conf < MIN_CONF) { free(text); free(unc); reading_free(&lat); reading_free(&cyr); continue; }
     if (other && other->text) { alt = dup_str(other->text); alt_conf = other->conf; } else alt = dup_str("");
     reading_free(&lat); reading_free(&cyr);
-    if (!text || !alt) { free(text); free(alt); snprintf(h->err, sizeof h->err, "nema memorije"); code = MADOCR_ERR_MEMORY; goto done; }
-    if (script == MADOCR_SCRIPT_CYRILLIC) { int l = 0, cy = 0; count_letters(text, &l, &cy); if (cy == 0) script = MADOCR_SCRIPT_LATIN; else if (cy < l) script = MADOCR_SCRIPT_MIXED; }
+    if (!alt) { free(text); free(unc); snprintf(h->err, sizeof h->err, "nema memorije"); code = MADOCR_ERR_MEMORY; goto done; }
+    if (script == MADOCR_SCRIPT_CYRILLIC) { if (n_cyr == 0) script = MADOCR_SCRIPT_LATIN; else if (n_cyr < n_letters) script = MADOCR_SCRIPT_MIXED; }
     {
       double hw = (b->u1 - b->u0) / 2, hh = (b->v1 - b->v0) / 2, mu = (b->u0 + b->u1) / 2, mv = (b->v0 + b->v1) / 2;
-      double mx = b->cx + mu * cos(b->ang) - mv * sin(b->ang) - src.w / 2.0, my = b->cy + mu * sin(b->ang) + mv * cos(b->ang) - src.h / 2.0;
-      double rx = mx * cs - my * sn + src.w / 2.0, ry = mx * sn + my * cs + src.h / 2.0; MadOcrItem* it = &items[n_items++];
-      it->text = text; it->alt = alt; it->conf = conf; it->alt_conf = alt_conf; it->script = script;
-      it->x = (float)((rx - hw) / src.w); it->y = (float)((ry - hh) / src.h); it->w = (float)(2 * hw / src.w); it->h = (float)(2 * hh / src.h);
+      double mx = b->cx + mu * cos(b->ang) - mv * sin(b->ang) - v.w / 2.0, my = b->cy + mu * sin(b->ang) + mv * cos(b->ang) - v.h / 2.0;
+      double rx = mx * cs - my * sn + v.w / 2.0, ry = mx * sn + my * cs + v.h / 2.0; MadOcrItem* it = &items[n_items++];
+      it->text = text; it->alt = alt; it->conf = conf; it->alt_conf = alt_conf; it->script = script; it->unc = unc; it->unc_count = n_unc;
+      it->x = (float)((rx - hw) / v.w); it->y = (float)((ry - hh) / v.h); it->w = (float)(2 * hw / v.w); it->h = (float)(2 * hh / v.h);
     }
   }
   res->duplicates_removed = dedupe(items, n_items); n_items -= res->duplicates_removed;
   order_items(items, n_items);
-  res->items = items; res->count = n_items; items = NULL;
+  res->items = items; res->count = n_items; items = NULL; res->rereads = rereads;
   res->ms_rec = now_ms() - t1; res->ms_total = now_ms() - t0;
   *out = res; res = NULL;
 done:
-  if (items) { for (i = 0; i < n_items; i++) { free(items[i].text); free(items[i].alt); } free(items); }
-  free(res); free(buf); free(det_in); free(boxes); free(crop); free(rec_buf); free(rec_in); free(angs);
+  if (items) { for (i = 0; i < n_items; i++) item_clear(&items[i]); free(items); }
+  free(res); free(boxes); free(crop); free(rec_buf); free(rec_in); free(seg_in); free(angs);
   if (code == MADOCR_ERR_CANCELLED) snprintf(h->err, sizeof h->err, "obrada je otkazana");
   atomic_flag_clear(&h->busy);
   return code;
@@ -683,7 +1063,7 @@ static void str_json(Str* s, const char* t) {
   str_z(s, "\"");
 }
 char* madocr_result_json(const MadOcrResult* r) {
-  static const char* const src[3] = { "latin", "cyrillic", "mixed" }; Str s = { 0 }; char num[160]; int i;
+  static const char* const src[3] = { "latin", "cyrillic", "mixed" }; Str s = { 0 }; char num[200]; int i, k;
   if (!r) return NULL;
   str_z(&s, "{\"items\":[");
   for (i = 0; i < r->count; i++) {
@@ -691,9 +1071,15 @@ char* madocr_result_json(const MadOcrResult* r) {
     str_z(&s, i ? ",{\"text\":" : "{\"text\":"); str_json(&s, it->text);
     snprintf(num, sizeof num, ",\"x\":%.5f,\"y\":%.5f,\"w\":%.5f,\"h\":%.5f,\"c\":%.4f,\"src\":\"%s\",\"row\":%d,\"alt\":", it->x, it->y, it->w, it->h, it->conf, src[it->script], it->row);
     str_z(&s, num); str_json(&s, it->alt);
-    snprintf(num, sizeof num, ",\"altc\":%.4f}", it->alt_conf); str_z(&s, num);
+    snprintf(num, sizeof num, ",\"altc\":%.4f,\"u\":[", it->alt_conf); str_z(&s, num);
+    for (k = 0; k < it->unc_count; k++) {
+      char a[8]; const MadOcrUnc* u = &it->unc[k]; a[it->unc[k].alt ? put_utf8(a, u->alt) : 0] = 0;
+      snprintf(num, sizeof num, "%s[%d,", k ? "," : "", u->index); str_z(&s, num); str_json(&s, a);
+      snprintf(num, sizeof num, ",%.3f,%.3f,%d]", u->p, u->alt_p, u->flags); str_z(&s, num);
+    }
+    str_z(&s, "]}");
   }
-  snprintf(num, sizeof num, "],\"boxes\":%d,\"duplicates\":%d,\"skew\":%.2f,\"detWidth\":%d,\"detHeight\":%d,\"core\":\"%s\"}", r->boxes, r->duplicates_removed, r->skew_deg, r->det_width, r->det_height, MADOCR_VERSION);
+  snprintf(num, sizeof num, "],\"boxes\":%d,\"duplicates\":%d,\"skew\":%.2f,\"rot\":%d,\"detWidth\":%d,\"detHeight\":%d,\"core\":\"%s\"}", r->boxes, r->duplicates_removed, r->skew_deg, r->rotation, r->det_width, r->det_height, MADOCR_VERSION);
   str_z(&s, num);
   if (s.fail) { free(s.p); return NULL; }
   return s.p;

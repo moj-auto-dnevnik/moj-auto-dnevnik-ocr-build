@@ -8,7 +8,7 @@
 5	latin	Miloš ž.
 6	latin	PROMET PRODAJA ------
 7	latin	Artikli
-8	latin	EVO DIZEL /L (D)
+8	latin	EVO DIZEL /L (Đ)
 9	latin	52,10 L x 199,90 RSD/L
 9	latin	10.414,79
 10	latin	Ukupan iznos:

@@ -44,7 +44,8 @@ JNIEXPORT jbyteArray JNICALL Java_app_mojautodnevnik_ocrcore_MadOcrNative_native
   /* bafer mora pokriti celu sliku: jezgro nikad ne cita izvan njega */
   if (!im.data || width <= 0 || height <= 0 || stride < width * bpp || (jlong)stride * (jlong)(height - 1) + (jlong)width * bpp > cap) { throw_code(env, MADOCR_ERR_ARG, "slika i bafer se ne slazu"); return NULL; }
   im.width = (int)width; im.height = (int)height; im.stride = (int)stride; im.format = (int)format;
-  opt.max_side = (int)max_side; opt.timeout_ms = (int)timeout_ms; opt.scripts = 0;
+  memset(&opt, 0, sizeof opt); /* sva ostala podesavanja: podrazumevano */
+  opt.max_side = (int)max_side; opt.timeout_ms = (int)timeout_ms;
   code = madocr_run(hd->h, &im, &opt, &r);
   if (code != MADOCR_OK) { throw_code(env, code, madocr_last_error(hd->h)); return NULL; }
   json = madocr_result_json(r); madocr_result_free(r);

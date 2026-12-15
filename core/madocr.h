@@ -10,7 +10,8 @@
 extern "C" {
 #endif
 
-#define MADOCR_VERSION "0.1.0-proba"
+#define MADOCR_VERSION "0.2.0-proba"
+#define MADOCR_MAX_UNC 16
 
 enum {
   MADOCR_OK = 0,
@@ -43,7 +44,16 @@ typedef struct {
   int max_side;    /* najveca stranica za detekciju; 0 = 1280; telefoni sa malo memorije 960 */
   int timeout_ms;  /* 0 = bez ogranicenja; proverava se izmedju koraka */
   int scripts;     /* 0 = oba pisma za svaki red (podrazumevano); 1 = samo latinica; 2 = samo cirilica (za probe) */
-} MadOcrOptions;
+  int orientation; /* 0 = sama prepoznaje polozenu ili naopaku sliku (podrazumevano); 1 = slika se cita kako je data */
+  int det_band;    /* 0 = detekcija nad celom slikom; inace visina trake (umnozak 32, najmanje 320): manje memorije */
+  int rare_boost_off; /* 1 = bez kalibracije retkih slova (za probe i poredjenje) */
+  int reread_off;     /* 1 = bez ponovnog citanja komada drugog pisma (za probe i poredjenje) */
+} MadOcrOptions; /* sva polja 0 = podrazumevano ponasanje */
+
+/* Nesiguran znak: mesto u tekstu (redni broj znaka), drugi kandidat modela i verovatnoce. Sluzi ekranu rucne potvrde;
+ * jezgro samo ne menja tekst na osnovu ovoga. flags: 1 = retko slovo izabrano kalibracijom, 2 = znak treceg pisma
+ * zamenjen kandidatom pisma reci. */
+typedef struct { int index; uint32_t alt; float p, alt_p; int flags; } MadOcrUnc;
 
 typedef struct {
   char* text;       /* UTF-8, izabrano citanje */
@@ -51,7 +61,8 @@ typedef struct {
   float conf, alt_conf;
   int script;       /* MADOCR_SCRIPT_* */
   int row;          /* redni broj reda teksta, odozgo nadole */
-  float x, y, w, h; /* polozaj u slici, 0..1 (ispravljen za nagib) */
+  float x, y, w, h; /* polozaj u uspravljenoj slici, 0..1 (ispravljen za nagib) */
+  MadOcrUnc* unc; int unc_count; /* nesigurni znakovi (najvise MADOCR_MAX_UNC) */
 } MadOcrItem;
 
 typedef struct {
@@ -61,6 +72,10 @@ typedef struct {
   float skew_deg;
   int det_width, det_height;      /* velicina slike za detekciju */
   double ms_det, ms_rec, ms_total;
+  int rotation;                   /* za koliko je stepeni slika uspravljena (0, 90, 180, 270 u smeru kazaljke) */
+  int det_bands;                  /* broj traka detekcije (1 = cela slika) */
+  int rereads;                    /* broj ponovnih citanja komada */
+  float orient_normal, orient_flipped; /* zbir pouzdanosti probnih redova u datom i u obrnutom polozaju */
 } MadOcrResult;
 
 /* Ucitava tri modela iz memorije. Bajtovi modela moraju ostati dostupni do madocr_destroy. */
@@ -72,7 +87,7 @@ int madocr_run(MadOcr* h, const MadOcrImage* image, const MadOcrOptions* options
 void madocr_cancel(MadOcr* h);
 const char* madocr_last_error(MadOcr* h);
 void madocr_result_free(MadOcrResult* r);
-/* Rezultat kao JSON (isti oblik na obe platforme): {"items":[{"text","x","y","w","h","c","src","row","alt","altc"}],...}.
+/* Rezultat kao JSON (isti oblik na obe platforme): {"items":[{"text","x","y","w","h","c","src","row","alt","altc","u":[[mesto,"drugi znak",p,p2,oznaka]]}],"rot",...}.
  * Vraca niz koji se oslobadja sa madocr_free; NULL ako nema memorije. */
 char* madocr_result_json(const MadOcrResult* r);
 void madocr_free(void* p);

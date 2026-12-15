@@ -24,7 +24,7 @@
 10	latin	3.523,00
 11	cyrillic	во готово:
 11	latin	3.600,00
-12	mixed	KУСУP :
+12	cyrillic	КУСУР :
 12	latin	77,00
 13	cyrillic	ДДВ 18%
 13	latin	537,41

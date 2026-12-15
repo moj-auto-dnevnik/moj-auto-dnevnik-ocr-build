@@ -8,7 +8,7 @@
 6	cyrillic	Датум:
 6	latin	09.02.2026 10:12
 7	cyrillic	Оператор:
-7	cyrillic	Гори к.
+7	cyrillic	Ѓорѓи ќ.
 8	cyrillic	ЕУРОДИЗЕЛ БС
 9	mixed	40,15 L x 78,50 ДЕН/L
 9	latin	3.152,00

@@ -1,6 +1,6 @@
 0	cyrillic	МАКПЕТРОЛ АД СКОПЗЕ
 1	cyrillic	БС Битола 2
-2	mixed	уn. Столарска 66, Битола
+2	mixed	yn. Столарска 66, Битола
 3	cyrillic	ЕДБ: 4030954100001
 4	cyrillic	ФИСКАЛНА СМЕТКА
 5	cyrillic	Број:

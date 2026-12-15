@@ -36,7 +36,6 @@
 15	cyrillic	Име
 15	cyrillic	Стопа
 15	cyrillic	Порез
-16	cyrillic	Б
 16	cyrillic	0-ПДВ
 16	latin	20,00%
 16	latin	1.495,56
@@ -48,4 +47,4 @@
 18	latin	AB12CD34-AB12CD34-5521
 19	cyrillic	Бројач рачуна:
 19	cyrillic	5301/5521ПП
-20	mixed	===== КРАJ ФИСКАЛНОГ РАЧУНА =====
+20	cyrillic	===== КРАЈ ФИСКАЛНОГ РАЧУНА =====

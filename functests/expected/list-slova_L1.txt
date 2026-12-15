@@ -1,16 +1,14 @@
 0	latin	Čačak Šećer Žuća Đorđe
-1	latin	čćšžd ČćŠŽĐ
+1	latin	čćšžđ ČćŠŽĐ
 2	latin	Müller Straße Größe
 3	latin	Äpfel
 3	latin	öl Übung
 4	cyrillic	Ђорђе
 4	cyrillic	Ћуприја Ђубав Њива Џак
-5	cyrillic	ц
-5	cyrillic	ЂЛЦ
-6	cyrillic	Гори Керка Свезда Јагода
-7	latin	śKSj
-7	latin	ÝKSJ
-8	latin	Špela Žiga Črt
-9	latin	Abcdefghijklm Nopqrstuvwxyz
-10	cyrillic	Абвгдежзијклм Нопрстуфхцчш
-11	latin	0123456789 ,.:/-%
+5	cyrillic	Гори Керка Свезда Јагода
+6	latin	ćKSj
+6	latin	ĆKSJ
+7	latin	Špela Žiga Črt
+8	latin	Abcdefghijklm Nopqrstuvwxyz
+9	cyrillic	Абвгдежзијклм Нопрстуфхцчш
+10	latin	0123456789 ,.:/-%

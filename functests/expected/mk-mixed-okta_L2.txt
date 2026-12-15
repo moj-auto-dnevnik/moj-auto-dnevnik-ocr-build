@@ -10,14 +10,14 @@
 7	cyrillic	Оператор:
 7	cyrillic	Аупчо и.
 8	latin	EVRODIZEL EKTO
-9	mixed	44,60 L × 79,00 ДЕН/L
+9	latin	44,60 L × 79,00 AEH/L
 9	latin	3.523,00
 10	cyrillic	ВКУПНО:
 10	latin	3.523,00
-11	cyrillic	ВО ГотоВО:
+11	cyrillic	ВО ГОТОВО:
 11	latin	3.600,00
 12	latin	:
 12	latin	77,00
-13	mixed	AДB 18%
+13	cyrillic	АДВ 18%
 13	latin	537,41
 14	cyrillic	Срекен пат!

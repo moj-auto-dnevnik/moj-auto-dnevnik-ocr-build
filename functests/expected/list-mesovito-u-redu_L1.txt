@@ -1,4 +1,4 @@
-0	mixed	Касир: Nenad .
+0	mixed	Касир: Nenad Ć.
 1	mixed	НИС Petrol Šabac
 2	latin	Shell Beorpan Žarkovo
 3	mixed	Укупно EUR 61,50

@@ -26,10 +26,10 @@ pick() { f="$1"; shift; if [ -f "$f" ]; then grep -h -E "$@" "$f" || echo "   (n
   done
   sec "3b. Android arm64-v8a i armeabi-v7a: SAMO POVEZIVANJE potvrdjeno; modeli NISU IZVRSENI (nema ARM emulatora; ostaje za telefon)"
   sec "4. Zajednicko jezgro na racunaru ARM (zvanicna biblioteka)"
-  pick "$D/deo-racunar-arm64/04-jezgro-racunar.txt" "^PREVOD|OCENA|SELFTEST|JEZGRO_SVE|najvise|^ISHOD|GRESKA"
+  pick "$D/deo-racunar-arm64/04-jezgro-racunar.txt" "^PREVOD|OCENA|SELFTEST|JEZGRO_SVE|najvise|^ISHOD|GRESKA|OKRENUTO|TRAKA|FAULT"
   pick "$D/deo-racunar-arm64/06-poredjenje-teksta.txt" "^SLIKA|^REDOVA|^CISTIH|^RAZLIKA|^sve|^ISHOD"
   sec "4b. Zajednicko jezgro na racunaru x86_64 (zvanicna biblioteka; ovde je nastao ocekivani tekst)"
-  pick "$D/deo-racunar-x86_64/04-jezgro-racunar.txt" "^PREVOD|OCENA|JNI_|JEZGRO_SVE|najvise|^ISHOD|GRESKA"
+  pick "$D/deo-racunar-x86_64/04-jezgro-racunar.txt" "^PREVOD|OCENA|JNI_|JEZGRO_SVE|najvise|^ISHOD|GRESKA|OKRENUTO|TRAKA|FAULT"
   pick "$D/deo-racunar-x86_64/06-poredjenje-teksta.txt" "^SLIKA|^REDOVA|^CISTIH|^RAZLIKA|^ISHOD|pogresnih"
   sec "5. Zajednicko jezgro na iOS-u (smanjena biblioteka iz pokretanja 2; uredjaj: SAMO POVEZIVANJE; simulator: IZVRSENO)"
   pick "$D/deo-ios-jezgro/05-jezgro-ios.txt" "Simulator:|^JEZGRO_LINK|minos|OCENA|SELFTEST|JEZGRO_SVE|najvise|^ISHOD|GRESKA|SIMULATOR"

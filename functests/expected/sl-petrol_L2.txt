@@ -2,7 +2,7 @@
 1	latin	BS Maribor Tržaška
 2	latin	Tržaška cesta 61, Maribor
 3	latin	ID za DDV: SI80267432
-4	latin	Račun St.:
+4	latin	Račun št.:
 4	latin	BS0461-2-88213
 5	latin	Datum:
 5	latin	29.06.2026 16:05

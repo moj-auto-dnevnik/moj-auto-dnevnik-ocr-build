@@ -14,7 +14,7 @@
 9	cyrillic	Цена
 9	latin	Kon.
 9	cyrillic	Укупно
-10	latin	EVRO DIZEL /L (3)
+10	mixed	EVRO DIZEL /L (Њ)
 11	latin	45,32 L × 198,00 RSD/L
 11	latin	8.973,36
 12	cyrillic	Укупан износ:

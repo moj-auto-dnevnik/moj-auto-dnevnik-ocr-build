@@ -7,7 +7,7 @@
 5	latin	Datum:
 5	latin	05.08.2026 11:47
 6	latin	Blagajnik:
-6	latin	Željka ć.
+6	latin	Željka C.
 7	latin	EURODIESEL CLASS PLUS
 8	latin	41,06 L × 1,459 EUR/L
 8	latin	59,91

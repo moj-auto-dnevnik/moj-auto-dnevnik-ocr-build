@@ -4,7 +4,7 @@
 3	latin	PIB: 103987456
 4	latin	E FISKALNI RAČUN
 5	latin	Kasir:
-5	latin	Milos 2.
+5	latin	Miloš 2.
 6	latin	PROMET PRODAJA
 6	latin	---
 7	latin	Artikli
